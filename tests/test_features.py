@@ -13,6 +13,7 @@ from style.features import (
     NUM_FEATURES,
     PIECE_VALUES,
     dest_square,
+    feature_name,
     features,
     game_phase,
     king_and_space,
@@ -304,3 +305,50 @@ def test_features_do_not_mutate_board(fen):
         features(board, move)
         assert board.fen() == fen
         assert len(board.move_stack) == stack_len
+
+
+# ---------------------------------------------------------------------------
+# Milestone 3: feature_name, for printing weights
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "index, name",
+    [
+        (0, "P from a1"),
+        (1 * 64 + 21, "N from f3"),
+        (384 + 1 * 64 + 21, "N to f3"),
+        (384 + 5 * 64 + 6, "K to g1"),
+        (768, "no capture"),
+        (769, "captures P"),
+        (773, "captures Q"),
+        (774, "gives check"),
+        (775, "castles kingside"),
+        (776, "castles queenside"),
+        (777, "promotes to queen"),
+        (778, "underpromotes"),
+        (779, "lands on attacked square"),
+        (780, "lands on undefended attacked square"),
+        (781, "sacrifice or offer"),
+        (782, "enemy king distance -2 or more closer"),
+        (784, "enemy king distance unchanged"),
+        (786, "enemy king distance +2 or more further"),
+        (787, "opening P move"),
+        (787 + 6 + 4, "middlegame Q move"),
+        (804, "endgame K move"),
+        (805, "rank +2 or more"),
+        (807, "rank unchanged"),
+        (809, "rank -2 or more"),
+        (810, "pawn storm"),
+        (811, "unused"),
+        (812, "escapes attack"),
+        (813, "takes free material"),
+        (814, "lands near enemy king"),
+    ],
+)
+def test_feature_name(index, name):
+    assert feature_name(index) == name
+
+
+def test_every_feature_has_a_unique_name():
+    names = [feature_name(i) for i in range(NUM_FEATURES)]
+    assert len(set(names)) == NUM_FEATURES

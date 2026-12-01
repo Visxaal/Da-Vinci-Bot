@@ -6,3 +6,4 @@ __pycache__/
 data/raw/
 data/games.jsonl
 engines/patricia
+style/dataset.npz

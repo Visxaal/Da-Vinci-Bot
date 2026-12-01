@@ -191,3 +191,47 @@ def features(board: chess.Board, move: chess.Move) -> list[int]:
     for group in (move_identity, safety, king_and_space, phase_feature):
         active.update(group(board, move))
     return sorted(active)
+
+
+_PIECE_LETTERS = "PNBRQK"
+_PHASE_NAMES = ("opening", "middlegame", "endgame")
+_FIXED_NAMES = {
+    NO_CAPTURE: "no capture",
+    GIVES_CHECK: "gives check",
+    CASTLE_KINGSIDE: "castles kingside",
+    CASTLE_QUEENSIDE: "castles queenside",
+    PROMOTE_QUEEN: "promotes to queen",
+    UNDERPROMOTE: "underpromotes",
+    DEST_ATTACKED: "lands on attacked square",
+    DEST_HANGING: "lands on undefended attacked square",
+    SACRIFICE: "sacrifice or offer",
+    PAWN_STORM: "pawn storm",
+    811: "unused",
+    ESCAPE: "escapes attack",
+    FREE_MATERIAL: "takes free material",
+    NEAR_ENEMY_KING: "lands near enemy king",
+}
+_KING_DIST_NAMES = ("-2 or more closer", "-1 closer", "unchanged", "+1 further", "+2 or more further")
+_RANK_CHANGE_NAMES = ("+2 or more", "+1", "unchanged", "-1", "-2 or more")
+
+
+def feature_name(index: int) -> str:
+    """Human-readable name of a feature index, for printing weights. Squares are from the mover's view."""
+    if index in _FIXED_NAMES:
+        return _FIXED_NAMES[index]
+    if FROM_BASE <= index < TO_BASE:
+        piece, square = divmod(index - FROM_BASE, 64)
+        return f"{_PIECE_LETTERS[piece]} from {chess.square_name(square)}"
+    if TO_BASE <= index < NO_CAPTURE:
+        piece, square = divmod(index - TO_BASE, 64)
+        return f"{_PIECE_LETTERS[piece]} to {chess.square_name(square)}"
+    if CAPTURE_BASE <= index < GIVES_CHECK:
+        return f"captures {_PIECE_LETTERS[index - CAPTURE_BASE]}"
+    if KING_DIST_BASE <= index < PHASE_BASE:
+        return f"enemy king distance {_KING_DIST_NAMES[index - KING_DIST_BASE]}"
+    if PHASE_BASE <= index < RANK_CHANGE_BASE:
+        phase, piece = divmod(index - PHASE_BASE, 6)
+        return f"{_PHASE_NAMES[phase]} {_PIECE_LETTERS[piece]} move"
+    if RANK_CHANGE_BASE <= index < PAWN_STORM:
+        return f"rank {_RANK_CHANGE_NAMES[index - RANK_CHANGE_BASE]}"
+    raise ValueError(f"feature index out of range: {index}")

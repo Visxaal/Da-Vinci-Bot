@@ -273,3 +273,20 @@ Gaps found while reviewing this document. Each was settled as below so tests can
 5. **Test fixtures are small hand-made PGN files** copying the headers of my real export. My real games never go into the repo.
 6. **Project skeleton.** Claude sets up the non-product files: `.gitignore`, `requirements.txt` (python-chess, numpy, pytest), `pytest` config and the empty `tests/` layout. Python 3.11 or newer in a virtual environment.
 7. **`weights.json` carries a feature-version string** as well as the model version. The engine refuses to load weights whose feature version doesn't match `style/features.py`, which guards against the training/serving skew warned about in section 5.
+8. **Validation split for early stopping.** Games are split by game number: `n % 10 == 9` is test, `n % 10 == 8` is validation, the rest is train. Early stopping watches the validation games, so the test games stay untouched until the final report.
+9. **Full-batch training.** With about 45k training positions, each Adam step uses the whole training set (about 0.15 s per step). So "epochs" became steps: up to 500 steps, stopping after 20 without validation improvement. The first real run stopped at step 383 after 67 s.
+
+## 14. Results log
+
+**2026-12-01, model m1, feature version f1.** 1,601 rated blitz and rapid games. Train 1,281 games (44,671 positions), validation 160 (5,472), test 160 (5,668).
+
+| Held-out test games | Top-1 | Top-3 |
+|---|---|---|
+| All positions | 31.8% (random 6.0%) | 59.5% (random 17.0%) |
+| Opening | 28.9% | 62.9% |
+| Middlegame | 30.6% | 55.6% |
+| Endgame | 36.5% | 62.1% |
+
+Mean log-likelihood -2.295. Train accuracy (31.9%) is the same as test, so the model isn't overfitting. The 25% top-1 target is met.
+
+Expected positives all came out positive: gives check +1.48, enemy king distance -2 or closer +0.34, near enemy king +0.15, pawn storm +0.13. The strongest preferences are castling, captures (compared to "no capture" at -1.51), free material and escaping attacks. The strongest dislikes are leaving a piece undefended on an attacked square (-1.92) and sacrifices or offers (-1.44). Weights inside a mutually exclusive group (capture type, king-distance bucket, phase and piece, rank change) only mean something relative to each other.
