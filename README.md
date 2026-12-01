@@ -1,4 +1,4 @@
-# PradoBot
+# DaVinci Bot
 
 A UCI chess engine that plays at near full strength but picks its moves the way I do. See `DESIGN.md` for the design and `docs/superpowers/plans/` for the step-by-step plans.
 

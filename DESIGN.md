@@ -1,4 +1,4 @@
-# Prado Bot: a chess engine that plays like a stronger version of me
+# DaVinci Bot: a chess engine that plays like a stronger version of me
 
 ## 1. Goal
 
@@ -29,7 +29,7 @@ I want the engine to end up being my own, but I want the style idea proven first
 2. **Phase 2: my own engine.** Written in C++ or Rust (decide at the start of phase 2). It speaks UCI with `MultiPV`, so it drops into `BaseEnginePath` with no other changes. Patricia becomes the benchmark opponent, and progress is measured in Elo against it.
 3. **Phase 3 (optional): style inside the search.** Use the style model inside my own engine, for example for move ordering, so style shapes what the engine looks at and not only which top move it picks.
 
-Phase 2 and 3 are out of scope for this document. The one constraint they put on phase 1: **the wrapper must stay engine-agnostic.** Nothing in `prado.py` may depend on Patricia beyond standard UCI and `MultiPV`. Patricia-specific options (like `Skill_Level`) are only sent if the engine advertises them.
+Phase 2 and 3 are out of scope for this document. The one constraint they put on phase 1: **the wrapper must stay engine-agnostic.** Nothing in `davinci.py` may depend on Patricia beyond standard UCI and `MultiPV`. Patricia-specific options (like `Skill_Level`) are only sent if the engine advertises them.
 
 ### Approaches considered
 
@@ -43,7 +43,7 @@ For who writes the code, the options were: I write everything with Claude explai
 
 ## 2.2 How we work
 
-- **I write all product code**: everything under `data/`, `style/`, `prado.py` and `tools/`.
+- **I write all product code**: everything under `data/`, `style/`, `davinci.py` and `tools/`.
 - **Claude writes the tests first** for each milestone, as `pytest` files under `tests/`, plus any fixtures they need (small sample PGN files, test FENs). A milestone is done when its tests pass and its acceptance check (section 11) is met.
 - **Claude explains and reviews.** Each milestone starts with a short explanation of the concepts and the python-chess / numpy pieces it needs. Claude reviews my code when I ask, but does not write product code for me.
 - **It has been a long time since I coded.** So milestones are broken into small steps, each with its own tests, and the first steps double as a Python refresher. Pace matters more than speed.
@@ -66,7 +66,7 @@ GUI or lichess-bot
       |
       |  UCI
       v
-prado.py  (UCI engine wrapper, Python)
+davinci.py  (UCI engine wrapper, Python)
       |
       |-- style model (weights.json, loaded once)
       |
@@ -157,12 +157,12 @@ Report these on the held-out games:
 - Accuracy by phase (opening, middlegame, endgame).
 - A printout of the 20 largest positive and 20 largest negative non-square weights, so I can sanity check the style. Checks, pieces moving toward the king and pawn storms should come out positive.
 
-## 6. Engine wrapper (`prado.py`)
+## 6. Engine wrapper (`davinci.py`)
 
 ### UCI behavior
 
 - Implement `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption`.
-- On `uci`, print `id name Prado` and `id author Caleb`, then the options below.
+- On `uci`, print `id name DaVinci` and `id author Caleb`, then the options below.
 - Forward `info` lines from Patricia so GUIs show depth and score.
 - Always answer `go` with a legal `bestmove`, even on errors. Fall back to Patricia's top move.
 
@@ -201,16 +201,16 @@ Known trade-off: MultiPV splits search effort, so Patricia searches less deeply 
 
 ## 8. Lichess bot
 
-- Bot account name: `PradoBot` (Lichess usernames allow letters, numbers, `_` and `-`, no spaces). Fallbacks: `Prado_Bot`, `Prado-Bot`.
+- Bot account name: `DaVinciBot` (Lichess usernames allow letters, numbers, `_` and `-`, no spaces). Fallbacks: `DaVinci_Bot`, `DaVinci-Bot`.
 - I create a new Lichess account for the bot myself. It must have no games played. Then I upgrade it to a bot account with a personal API token that has the `bot:play` scope. I do the token and upgrade steps myself and keep the token out of the repo.
-- Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `prado.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
+- Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `davinci.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
 - Start by accepting only casual blitz and rapid challenges. Add rated play later.
 - The Mac has to stay awake while the bot is online (`caffeinate -i`).
 
 ## 9. Repo layout
 
 ```
-prado/
+davinci/
   README.md
   DESIGN.md              (this file)
   data/
@@ -222,13 +222,13 @@ prado/
     build_dataset.py
     train.py
     weights.json
-  prado.py            (UCI wrapper)
+  davinci.py             (UCI wrapper)
   engines/
     patricia             (built binary, gitignored)
   tools/
     match.sh             (fastchess or cutechess A/B matches)
     eas.py               (EAS scoring, section 10)
-    explain.py           (replay a game and show where Prado differs from Patricia)
+    explain.py           (replay a game and show where DaVinci differs from Patricia)
   tests/
   lichess-bot/           (git submodule or separate clone)
 ```
@@ -237,8 +237,8 @@ prado/
 
 1. **Feature parity test.** Unit tests on fixed FENs with hand-checked feature lists, including castling, en passant, promotion, a pinned defender, and a move that gives check.
 2. **Style test.** On held-out positions from my games, the wrapper's chosen move should match my actual move more often than plain Patricia's top move does. Target: at least 5 percentage points better. Run the wrapper at a short fixed time, for example 100 ms.
-3. **Strength test.** 200+ games, Prado vs plain Patricia (`StyleOff=true`), same time control (for example 10+0.1), balanced openings, using `fastchess` or `cutechess-cli`. Target: lose no more than about 50 Elo. Report the Elo difference with error bars.
-4. **Aggression test.** Score both engines' games with Stefan Pohl's EAS rules (scoring explanation: `https://www.sp-cc.de/files/eas_scoring_explanation.txt`). Prado should be at least as aggressive as plain Patricia. A sacrifice counts when the side is down at least 1 pawn of material for 8+ plies.
+3. **Strength test.** 200+ games, DaVinci vs plain Patricia (`StyleOff=true`), same time control (for example 10+0.1), balanced openings, using `fastchess` or `cutechess-cli`. Target: lose no more than about 50 Elo. Report the Elo difference with error bars.
+4. **Aggression test.** Score both engines' games with Stefan Pohl's EAS rules (scoring explanation: `https://www.sp-cc.de/files/eas_scoring_explanation.txt`). DaVinci should be at least as aggressive as plain Patricia. A sacrifice counts when the side is down at least 1 pawn of material for 8+ plies.
 5. **Robustness.** 50 bullet games (1+0) with no illegal moves, no time losses and no crashes.
 
 ## 11. Milestones

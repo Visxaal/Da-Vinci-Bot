@@ -1,4 +1,4 @@
-# Prado Milestones 1–2: PGN Loader and Move Features — Implementation Plan
+# DaVinci Bot Milestones 1–2: PGN Loader and Move Features — Implementation Plan
 
 > **For agentic workers:** This plan is executed by a human. Caleb writes all product code. Claude writes the tests and fixtures before each task, explains concepts, and reviews on request. Claude does not write product code. Steps use checkbox (`- [ ]`) syntax for tracking.
 
