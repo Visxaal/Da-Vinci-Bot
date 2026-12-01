@@ -1,4 +1,4 @@
-# Prado Bot: a chess engine that plays like a stronger version of me
+# DaVinci Bot: a chess engine that plays like a stronger version of me
 
 ## 1. Goal
 
@@ -15,7 +15,7 @@ It has to run two ways:
 |---|---|
 | Base engine | Patricia 5.x (Adam Kulju) for phase 1. It is aggressive, very strong, and supports `MultiPV`. Patricia is an original engine, not a Stockfish derivative. Its net is trained on data from the author's engine Willow. My own engine replaces it in phase 2 (section 2.1). |
 | Strength target | As strong as possible. Style only chooses between moves the engine considers nearly equal. |
-| Style source | My rated games: Chess.com `TheMetAndModern` (since Sept 2017), Chess.com `MetAndModern`, Lichess `vou6`. About 4,000 games total. |
+| Style source | My rated blitz and rapid games from Chess.com `TheMetAndModern` (since Sept 2017) and Lichess `vou6`, exported as one PGN file. About 1,600 games. Bullet is left out to start (section 4). `MetAndModern` is not used. |
 | Style model | Linear "conditional logit" over legal moves using hand-built features (section 5). It is small, fast, easy to inspect, and has no GPU dependency. |
 | Language | Python 3 for everything except the base engine. Use `python-chess` for board logic and UCI. |
 | Platforms | macOS arm64 first. Keep paths configurable so Linux also works. |
@@ -29,7 +29,7 @@ I want the engine to end up being my own, but I want the style idea proven first
 2. **Phase 2: my own engine.** Written in C++ or Rust (decide at the start of phase 2). It speaks UCI with `MultiPV`, so it drops into `BaseEnginePath` with no other changes. Patricia becomes the benchmark opponent, and progress is measured in Elo against it.
 3. **Phase 3 (optional): style inside the search.** Use the style model inside my own engine, for example for move ordering, so style shapes what the engine looks at and not only which top move it picks.
 
-Phase 2 and 3 are out of scope for this document. The one constraint they put on phase 1: **the wrapper must stay engine-agnostic.** Nothing in `prado.py` may depend on Patricia beyond standard UCI and `MultiPV`. Patricia-specific options (like `Skill_Level`) are only sent if the engine advertises them.
+Phase 2 and 3 are out of scope for this document. The one constraint they put on phase 1: **the wrapper must stay engine-agnostic.** Nothing in `davinci.py` may depend on Patricia beyond standard UCI and `MultiPV`. Patricia-specific options (like `Skill_Level`) are only sent if the engine advertises them.
 
 ### Approaches considered
 
@@ -43,11 +43,11 @@ For who writes the code, the options were: I write everything with Claude explai
 
 ## 2.2 How we work
 
-- **I write all product code**: everything under `data/`, `style/`, `prado.py` and `tools/`.
-- **Claude writes the tests first** for each milestone, as `pytest` files under `tests/`, plus any fixtures they need (sample API responses, test FENs). A milestone is done when its tests pass and its acceptance check (section 11) is met.
+- **I write all product code**: everything under `data/`, `style/`, `davinci.py` and `tools/`.
+- **Claude writes the tests first** for each milestone, as `pytest` files under `tests/`, plus any fixtures they need (small sample PGN files, test FENs). A milestone is done when its tests pass and its acceptance check (section 11) is met.
 - **Claude explains and reviews.** Each milestone starts with a short explanation of the concepts and the python-chess / numpy pieces it needs. Claude reviews my code when I ask, but does not write product code for me.
 - **It has been a long time since I coded.** So milestones are broken into small steps, each with its own tests, and the first steps double as a Python refresher. Pace matters more than speed.
-- **Tests never hit the network.** API code is tested against saved sample responses in `tests/fixtures/`.
+- **Tests never use my real games or the network.** The PGN loader is tested against small sample files in `tests/fixtures/`.
 - **Mac-only steps are mine.** Claude works in a Linux cloud machine. It can build Patricia on Linux to check things, but the macOS build, GUI testing and running the Lichess bot happen on my Mac.
 
 ### Testability rules that shape the code
@@ -66,7 +66,7 @@ GUI or lichess-bot
       |
       |  UCI
       v
-prado.py  (UCI engine wrapper, Python)
+davinci.py  (UCI engine wrapper, Python)
       |
       |-- style model (weights.json, loaded once)
       |
@@ -82,21 +82,25 @@ For each move the wrapper:
 3. Scores the survivors with the style model.
 4. Plays the survivor I would be most likely to play.
 
-## 4. Data pipeline (`data/fetch.py`)
+## 4. Data pipeline (`data/load_pgn.py`)
 
-### Sources
+### Source
 
-- Chess.com: `https://api.chess.com/pub/player/{user}/games/archives` returns a list of monthly archive URLs. Each archive returns JSON with a `games` array. Each game has `pgn`, `rules`, `rated`, `time_class`, `end_time`, and `white`/`black` objects with `username` and `result`.
-- Lichess: `https://lichess.org/api/games/user/vou6?rated=true&perfType=bullet,blitz,rapid,classical&moves=true` with header `Accept: application/x-ndjson`. One JSON object per line. Use `moves` (space-separated SAN), `players`, `winner`, `status`, `speed`, `variant`.
+One PGN file I exported myself, saved as `data/raw/games.pgn` (gitignored, since it is personal data). There is no API downloader in v1. To add new games I export again and rerun the loader.
+
+The export (checked on 2026-12-01) has 4,258 games: 4,083 from Chess.com `TheMetAndModern` and 175 from Lichess `vou6`. Every game has these headers: `Event`, `Site`, `White`, `Black`, `Result`, `UTCDate`, `UTCTime`, `Termination`, `GameLink`. Lichess games also have `Variant`. The exact time control is only in a comment before the moves, for example `{ Time Control: 3 min + 0 sec | ... }`.
+
+`Event` carries both rating status and speed, for example `"Rated Blitz Game"` or `"Unrated Bullet Game"`. Rated games in the export: 2,443 bullet, 817 rapid, 784 blitz, 2 daily.
 
 ### Rules
 
-- Keep only `rules == "chess"` (Chess.com) or `variant == "standard"` (Lichess), and rated games only.
-- Determine my color by username: case-insensitive match on `metandmodern` for Chess.com, `vou6` for Lichess.
-- Chess.com bot games are not exposed by the public API. Do not expect them.
-- Chess.com throttles repeated pulls hard (12 to 40 seconds per request after a few full downloads). Fetch sequentially, cache every archive to `data/raw/` as soon as it arrives, and skip archives already cached. Never re-download the full history in a loop.
-- Send a descriptive `User-Agent` header with contact info on Chess.com requests.
-- Write a single normalized file `data/games.jsonl` with one record per game: `{src, time_class, my_color, result (W/D/L), termination, end_time, san_moves[]}`.
+- Keep a game only if `Event` is `"Rated Blitz Game"` or `"Rated Rapid Game"`. This drops unrated games, daily games and bullet.
+- Skip any game with a `SetUp` or `FEN` header. These are 6 odds or custom-position games.
+- Skip any game with a `Variant` header other than `"Standard"`.
+- My color is the side whose `White` or `Black` equals `TheMetAndModern` or `vou6`, case-insensitive. Skip a game where neither side matches.
+- Write a single normalized file `data/games.jsonl` with one record per game: `{src, time_class, my_color, result (W/D/L), termination, date, link, san_moves[]}`. `src` is `chesscom` or `lichess` from `Site`. `time_class` is `blitz` or `rapid` from `Event`. `date` is `UTCDate` + `UTCTime`. `link` is `GameLink`, which is handy for looking a game up later.
+- Print counts by site, time class and result when done.
+- The loader takes a flag to include bullet, for the experiment in section 12. It is off by default.
 
 ## 5. Style model
 
@@ -104,7 +108,7 @@ For each move the wrapper:
 
 - Replay every game. At each position where it is my turn and there are at least 2 legal moves, make one example: the full list of legal moves, each turned into a feature vector, plus the index of the move I actually played.
 - Split train and test by game, not by position (for example, every 10th game goes to test). Otherwise positions from the same game leak across the split.
-- About 140k of my positions exist. Using all of them is fine on a laptop. Subsample (around 40%) during development to iterate faster.
+- Roughly 50k to 60k of my positions exist in blitz and rapid (estimate: about 35 of my moves per game). Using all of them is fine on a laptop.
 
 ### Features
 
@@ -153,12 +157,12 @@ Report these on the held-out games:
 - Accuracy by phase (opening, middlegame, endgame).
 - A printout of the 20 largest positive and 20 largest negative non-square weights, so I can sanity check the style. Checks, pieces moving toward the king and pawn storms should come out positive.
 
-## 6. Engine wrapper (`prado.py`)
+## 6. Engine wrapper (`davinci.py`)
 
 ### UCI behavior
 
 - Implement `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption`.
-- On `uci`, print `id name Prado` and `id author Caleb`, then the options below.
+- On `uci`, print `id name DaVinci` and `id author Caleb`, then the options below.
 - Forward `info` lines from Patricia so GUIs show depth and score.
 - Always answer `go` with a legal `bestmove`, even on errors. Fall back to Patricia's top move.
 
@@ -197,34 +201,34 @@ Known trade-off: MultiPV splits search effort, so Patricia searches less deeply 
 
 ## 8. Lichess bot
 
-- Bot account name: `PradoBot` (Lichess usernames allow letters, numbers, `_` and `-`, no spaces). Fallbacks: `Prado_Bot`, `Prado-Bot`.
+- Bot account name: `DaVinciBot` (Lichess usernames allow letters, numbers, `_` and `-`, no spaces). Fallbacks: `DaVinci_Bot`, `DaVinci-Bot`.
 - I create a new Lichess account for the bot myself. It must have no games played. Then I upgrade it to a bot account with a personal API token that has the `bot:play` scope. I do the token and upgrade steps myself and keep the token out of the repo.
-- Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `prado.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
+- Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `davinci.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
 - Start by accepting only casual blitz and rapid challenges. Add rated play later.
 - The Mac has to stay awake while the bot is online (`caffeinate -i`).
 
 ## 9. Repo layout
 
 ```
-prado/
+davinci/
   README.md
   DESIGN.md              (this file)
   data/
-    fetch.py
-    raw/                 (cached API responses, gitignored)
+    load_pgn.py
+    raw/                 (my exported PGN, gitignored)
     games.jsonl          (gitignored)
   style/
     features.py
     build_dataset.py
     train.py
     weights.json
-  prado.py            (UCI wrapper)
+  davinci.py             (UCI wrapper)
   engines/
     patricia             (built binary, gitignored)
   tools/
     match.sh             (fastchess or cutechess A/B matches)
     eas.py               (EAS scoring, section 10)
-    explain.py           (replay a game and show where Prado differs from Patricia)
+    explain.py           (replay a game and show where DaVinci differs from Patricia)
   tests/
   lichess-bot/           (git submodule or separate clone)
 ```
@@ -233,13 +237,13 @@ prado/
 
 1. **Feature parity test.** Unit tests on fixed FENs with hand-checked feature lists, including castling, en passant, promotion, a pinned defender, and a move that gives check.
 2. **Style test.** On held-out positions from my games, the wrapper's chosen move should match my actual move more often than plain Patricia's top move does. Target: at least 5 percentage points better. Run the wrapper at a short fixed time, for example 100 ms.
-3. **Strength test.** 200+ games, Prado vs plain Patricia (`StyleOff=true`), same time control (for example 10+0.1), balanced openings, using `fastchess` or `cutechess-cli`. Target: lose no more than about 50 Elo. Report the Elo difference with error bars.
-4. **Aggression test.** Score both engines' games with Stefan Pohl's EAS rules (scoring explanation: `https://www.sp-cc.de/files/eas_scoring_explanation.txt`). Prado should be at least as aggressive as plain Patricia. A sacrifice counts when the side is down at least 1 pawn of material for 8+ plies.
+3. **Strength test.** 200+ games, DaVinci vs plain Patricia (`StyleOff=true`), same time control (for example 10+0.1), balanced openings, using `fastchess` or `cutechess-cli`. Target: lose no more than about 50 Elo. Report the Elo difference with error bars.
+4. **Aggression test.** Score both engines' games with Stefan Pohl's EAS rules (scoring explanation: `https://www.sp-cc.de/files/eas_scoring_explanation.txt`). DaVinci should be at least as aggressive as plain Patricia. A sacrifice counts when the side is down at least 1 pawn of material for 8+ plies.
 5. **Robustness.** 50 bullet games (1+0) with no illegal moves, no time losses and no crashes.
 
 ## 11. Milestones
 
-1. Fetch and normalize data. Print game counts by site, time control and result.
+1. Load and normalize the exported PGN. Print game counts by site, time class and result.
 2. Features plus unit tests.
 3. Build the dataset and train. Print accuracy metrics and top weights.
 4. Build Patricia on the Mac and pass the smoke test.
@@ -250,6 +254,8 @@ prado/
 
 ## 12. Later ideas (not in v1)
 
+- **Bullet experiment (first thing after v1).** Train once with bullet games and once without. Keep bullet only if it improves top-1 accuracy on held-out blitz and rapid positions. Bullet is 60% of my rated games, but those moves are often rushed or premoved.
+- Fetch games through the Chess.com and Lichess APIs so new games arrive without a manual export.
 - Train only on my moves that a quick engine check rates as not mistakes, so the model learns "good me" instead of "average me."
 - Weight recent games more, since my style has changed over time.
 - Opening book built from my own repertoire (my most common lines) for the first 6 to 10 moves.
@@ -263,7 +269,7 @@ Gaps found while reviewing this document. Each was settled as below so tests can
 1. **Feature 811 is unused.** The table jumps from 810 to 812. Index 811 stays reserved and is always 0, so the vector size stays 815 and later indices don't shift.
 2. **Phase order (787 to 804).** Phase 0 wins if fullmove <= 10. Otherwise phase 2 if non-pawn material for both sides combined (N=3, B=3, R=5, Q=9) is <= 26. Otherwise phase 1. The piece is the moving piece.
 3. **"Before" vs "after" for attack features.** 779 and 780 are measured on the board after the move. 812 (escape) and 813 (free material) are measured on the board before the move.
-4. **Username matching.** My color is the side whose username equals the account being fetched (case-insensitive), not a substring match. This keeps `MetAndModern` from matching `TheMetAndModern` by accident.
-5. **API test fixtures are hand-made** from the documented response formats, not downloaded. Tests never call Chess.com or Lichess.
-6. **Project skeleton.** Claude sets up the non-product files: `.gitignore`, `requirements.txt` (python-chess, numpy, requests, pytest), `pytest` config and the empty `tests/` layout. Python 3.11 or newer in a virtual environment.
+4. **Username matching** is exact (case-insensitive), not a substring match, so an opponent whose name contains `vou6` is not mistaken for me.
+5. **Test fixtures are small hand-made PGN files** copying the headers of my real export. My real games never go into the repo.
+6. **Project skeleton.** Claude sets up the non-product files: `.gitignore`, `requirements.txt` (python-chess, numpy, pytest), `pytest` config and the empty `tests/` layout. Python 3.11 or newer in a virtual environment.
 7. **`weights.json` carries a feature-version string** as well as the model version. The engine refuses to load weights whose feature version doesn't match `style/features.py`, which guards against the training/serving skew warned about in section 5.
