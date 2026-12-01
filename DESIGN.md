@@ -288,6 +288,10 @@ Gaps found while reviewing this document. Each was settled as below so tests can
 11. **`MoveOverhead` option** (spin 0 to 5000, default 100 ms) is the safety overhead from section 6 step 2. Time budget: `min(remaining / min(movestogo, 30) + 0.8 * increment, remaining / 2) - MoveOverhead`, with a floor of 50 ms, or 10 ms once under 2 s on the clock. Patricia is then sent `go movetime <budget>`. `go infinite`, `go depth` and `go nodes` are passed through.
 12. **Failure handling.** If Patricia's `bestmove` is missing or illegal, DaVinci plays its best legal MultiPV line, and failing that any legal move. A search that overruns its budget by 1 s gets `stop`. If there's still no answer 1 s later, Patricia is killed and restarted on the next search. The same happens if it crashes or can't be started.
 
+13. **Verify search mode replaces MultiPV for DaVinci.** MultiPV 5 costs Patricia 3 to 4 plies at 300 ms (depth 12-13 instead of 15-17). Verify mode gives Patricia's single-line search 70% of the budget, then checks the style model's top `StyleChecks` (default 2) moves, other than Patricia's, with short searches of the position after each. The check reuses Patricia's hash. Patricia has no `searchmoves`, so this is how one move gets scored. The candidates are Patricia's line 1 plus the checked moves, then the same margin rule. `SearchMode` = `verify` (DaVinci) or `multipv` (Little DaVinci).
+14. **Patricia's Move_Overhead is set to 10 ms.** Patricia subtracts its own overhead (default 50) from every `movetime`, which turned a 50 ms search into 2 ms and doubled up with DaVinci's own `MoveOverhead`.
+15. **Strength tests use `tools/match.py`, not fastchess or cutechess.** It's a python-chess referee with wall-clock clocks, 50 balanced openings each played with both colors, and adjudication from line-1 scores only (python-chess merges MultiPV info lines). Experiments run from a frozen copy of the code (`git archive`), because each game launches `./davinci` afresh.
+
 ## 14. Results log
 
 **2026-12-01, model m1, feature version f1.** 1,601 rated blitz and rapid games. Train 1,281 games (44,671 positions), validation 160 (5,472), test 160 (5,668).
@@ -302,3 +306,47 @@ Gaps found while reviewing this document. Each was settled as below so tests can
 Mean log-likelihood -2.295. Train accuracy (31.9%) is the same as test, so the model isn't overfitting. The 25% top-1 target is met.
 
 Expected positives all came out positive: gives check +1.48, enemy king distance -2 or closer +0.34, near enemy king +0.15, pawn storm +0.13. The strongest preferences are castling, captures (compared to "no capture" at -1.51), free material and escaping attacks. The strongest dislikes are leaving a piece undefended on an attacked square (-1.92) and sacrifices or offers (-1.44). Weights inside a mutually exclusive group (capture type, king-distance bucket, phase and piece, rank change) only mean something relative to each other.
+
+## 15. Little DaVinci
+
+A second engine identity (`little-davinci` launcher, `id name Little DaVinci`) that plays like me, mistakes included, at about my rating (2100). Same code, different defaults:
+
+| Option | DaVinci | Little DaVinci |
+|---|---|---|
+| `SearchMode` | verify | multipv |
+| `Candidates` | 5 | 8 |
+| `StyleMargin` | 15 (tuning, see section 14) | 100 (10%) |
+| `StyleTemperature` | 0: always the style favourite | 100: sample by the style model's probabilities |
+| `BookMargin` | 50 (5%) | 100 (10%) |
+
+With a temperature T > 0, each surviving candidate is played with probability proportional to exp(style score / T). At T = 1 that is the model's own P(move), restricted to the survivors. The safety rules still hold: a forced mate is always played, and a move into a forced mate is never chosen when the best line isn't one. Calibration to 2100 is a later step (for example real games on Lichess, or matches against engines of known human-like strength).
+
+## 16. Opening book from my games
+
+`style/book.py` builds `style/book.json`: for my first 10 moves (20 plies), every position I reached at least 3 times, with my moves there and how often I played each. Positions are keyed by EPD, so transpositions merge. The held-out test games are left out, so the style test isn't scored on games the book learned from. The current book has 374 positions from 1,441 games.
+
+When style is on and a clock is running, the engine first looks up my book move: the most common for DaVinci, sampled by frequency for Little DaVinci. Patricia searches for 70% of the budget. If it already plays the book move, that's played. Otherwise the book move gets one check search, and it's played if it's within `BookMargin` of Patricia's best (same mate rules). If not, the normal style choice runs. Options: `OwnBook` (default on), `BookPath`, `BookMargin`. With `StyleOff` the book is never used, so A/B tests stay clean.
+
+## 17. Results log: milestones 6 and 7 (2026-12-01, cloud machine, 4 cores)
+
+**Style test** (section 10.2), 2,000 positions from the held-out games, 100 ms per move. Patricia's single best move matches my move 38.3% of the time; the style model alone, 31.4%.
+
+| DaVinci margin | MultiPV 5 mode | Verify mode |
+|---|---|---|
+| 0% | 38.8% (+0.5) | 39.7% (+1.3) |
+| 0.5% | 40.1% (+1.8) | 40.1% (+1.7) |
+| 1% | 40.9% (+2.6) | 40.4% (+2.0) |
+| 1.5% | 40.9% (+2.6 ± 1.9) | 41.0% (+2.6 ± 1.6) |
+| 2.5% | 40.8% (+2.5) | 40.8% (+2.4) |
+
+Below the +5 point target. The gains are largest in openings and endgames.
+
+**Strength test** (section 10.3), 10+0.1 against DaVinci with `StyleOff` (plain Patricia behind the same wrapper):
+
+| DaVinci setup | Games | Score | Elo (95%) |
+|---|---|---|---|
+| MultiPV 5, margin 1.5% | 80 (stopped) | +0 =8 -72 | -512 (-703 to -418) |
+| MultiPV 5, all-zero weights (always line 1) | 100 | +12 =63 -25 | -45 (-87 to -5) |
+| Verify, margin 1.5% | 100 | +4 =45 -51 | -177 (-231 to -130) |
+
+Most of the cost is the style choice, not the search. At an even position 1.5% of win probability is about 16 cp, and Patricia punishes small concessions that a human would never notice. No time losses, illegal moves or crashes in any of these 380 games.
