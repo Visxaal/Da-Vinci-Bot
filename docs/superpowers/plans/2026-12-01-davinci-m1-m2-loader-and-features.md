@@ -8,6 +8,8 @@
 
 **Tech Stack:** Python 3.11+, `chess` (python-chess) 1.11+, `pytest`. numpy is not needed until milestone 3.
 
+**Status (2026-12-01):** Milestones 1 and 2 are done on branch `claude`. At Caleb's request, Claude wrote the product code for these two milestones. 110 tests pass. Real export: 1,601 games kept, 55,811 positions. Speed check: `features()` handles about 42,600 moves/s (1,623,315 moves in 38 s on the cloud machine), so milestone 3 doesn't need to cache features to disk. Still to do on the Mac: Task 0 steps 2 and 3, and rerunning the Task 3 acceptance check.
+
 **Spec:** `DESIGN.md` (sections 2.2, 4, 5 "Features", 10.1, 13)
 
 ## Global Constraints
