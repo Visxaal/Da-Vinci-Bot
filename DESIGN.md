@@ -199,6 +199,14 @@ Known trade-off: MultiPV splits search effort, so Patricia searches less deeply 
 - The NNUE code has a SIMD header (`src/simd.h`). Confirm it uses NEON on arm64 and does not fall back to slow scalar code. Compare nodes per second against the speed reported by `bench`.
 - Smoke test: `printf "uci\nisready\nposition startpos\ngo movetime 1000\nquit\n" | ./patricia`.
 
+### Findings (2026-12-01, checked on Linux)
+
+- **Use `tools/build_patricia.sh`.** It clones release tag `5.1` into `engines/src/` (gitignored), builds with `-O3 -mcpu=apple-m1 -std=c++20 -ffast-math -pthread` on Apple Silicon, installs `engines/patricia`, then runs bench, a smoke test and a MultiPV test.
+- **Bench fingerprint.** `./patricia bench` on 5.1 must report `3187856` nodes. The AVX2 and generic builds both give exactly this, so any correct build on any machine should too.
+- **No NEON.** `src/simd.h` and `src/nnue.h` only have AVX2 and AVX-512 paths. Everything else, including Apple Silicon, uses a generic C++ fallback that the compiler may partly auto-vectorize. On x86 the fallback ran at about 0.42x the AVX2 speed (634k vs 1,548k nps on main). A NEON port of those two headers is a possible later project.
+- **UCI quirks for the wrapper (milestone 5).** Patricia exits immediately on `quit`, even mid-search. Under MultiPV it also prints partial `upperbound`/`lowerbound` lines, which must be ignored. Within a short time budget the deepest iteration may not have finished every line, so keep the latest complete score for each `multipv` index.
+- Patricia identifies as `Patricia 5.1` and exposes `Hash`, `Threads`, `SyzygyPath`, `MultiPV` (1 to 255), `Skill_Level` (default 21), `Move_Overhead` (default 50) and `UCI_Chess960`.
+
 ## 8. Lichess bot
 
 - Bot account name: `VitruvianBot`, after Leonardo's Vitruvian Man (`DaVinciBot` is taken). Fallbacks: `SfumatoBot` (Leonardo's soft-blending technique), `ChiaroscuroBot`. All three had no Lichess account on 2026-12-01. Lichess usernames allow letters, numbers, `_` and `-`, no spaces. The engine still identifies itself as `DaVinci` over UCI.
