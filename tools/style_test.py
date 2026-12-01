@@ -1,0 +1,167 @@
+"""Style test (DESIGN.md section 10.2).
+
+On positions from my held-out test games, how often does each pick match the move I
+actually played?
+    patricia   Patricia's best move (MultiPV 1)
+    davinci    DaVinci's style choice among Patricia's top K (one result per margin)
+    model      the style model alone, over all legal moves (no engine)
+
+Usage:
+    python -m tools.style_test --positions 1000 --movetime 100
+
+Each position gets two fresh searches (ucinewgame before each), so neither benefits
+from the other's hash. The K-line search doesn't depend on the margin, so every margin
+is evaluated from the same search.
+"""
+
+import argparse
+import json
+import math
+import random
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import chess
+from multiprocessing.util import Finalize
+
+from style.build_dataset import my_positions, read_jsonl, split_of
+from style.features import game_phase
+from style.model import load_weights, score_moves
+from wrapper.base_engine import BaseEngine
+from wrapper.engine import BASE_MOVE_OVERHEAD_MS, FULL_STRENGTH
+from wrapper.select import choose_move
+
+PHASES = ("opening", "middlegame", "endgame")
+
+_engine: BaseEngine | None = None
+_weights = None
+
+
+def _init_worker(engine_path: str, weights_path: str) -> None:
+    global _engine, _weights
+    _engine = BaseEngine(engine_path)
+    _engine.handshake()
+    _engine.set_option("Threads", 1)
+    _engine.set_option("Hash", 16)
+    _engine.set_option("Skill_Level", FULL_STRENGTH)
+    _engine.set_option("Move_Overhead", BASE_MOVE_OVERHEAD_MS)
+    _engine.isready()
+    _weights = load_weights(weights_path)
+    Finalize(_engine, _engine.quit, exitpriority=10)  # quit Patricia cleanly when the worker exits
+
+
+def _search(fen: str, multipv: int, movetime: int):
+    _engine.send("ucinewgame")
+    _engine.isready()
+    _engine.set_multipv(multipv)
+    return _engine.search(f"position fen {fen}", f"go movetime {movetime}", movetime)
+
+
+def _evaluate(task):
+    fen, played, phase, movetime, k, margins = task
+    board = chess.Board(fen)
+    single = _search(fen, 1, movetime)
+    multi = _search(fen, k, movetime)
+
+    legal = list(board.legal_moves)
+    model_scores = score_moves(_weights, board, legal)
+    model_pick = legal[max(range(len(legal)), key=lambda i: model_scores[i])].uci()
+
+    davinci = {}
+    for margin in margins:
+        choice = choose_move(board, multi.ranked(), _weights, margin)
+        davinci[margin] = choice.move if choice else single.bestmove
+    return {
+        "phase": phase,
+        "played": played,
+        "patricia": single.bestmove,
+        "model": model_pick,
+        "davinci": davinci,
+        "survivors": {m: len(choose_move(board, multi.ranked(), _weights, m).survivors)
+                      for m in margins if choose_move(board, multi.ranked(), _weights, m)},
+    }
+
+
+def sample_positions(games_path: str, n: int, seed: int) -> list[tuple[str, str, int]]:
+    """(fen, my move in UCI, phase) for a random sample of my positions in the test games."""
+    positions = []
+    for game_number, record in enumerate(read_jsonl(games_path)):
+        if split_of(game_number) != "test":
+            continue
+        for board, moves, chosen in my_positions(record):
+            positions.append((board.fen(), moves[chosen].uci(), game_phase(board)))
+    random.Random(seed).shuffle(positions)
+    return positions[:n]
+
+
+def rate(hits: list[bool]) -> float:
+    return sum(hits) / len(hits) if hits else float("nan")
+
+
+def paired_diff(a: list[bool], b: list[bool]) -> tuple[float, float]:
+    """Mean of (a - b) in percentage points and its 95% confidence half-width."""
+    diffs = [int(x) - int(y) for x, y in zip(a, b)]
+    n = len(diffs)
+    mean = sum(diffs) / n
+    var = sum((d - mean) ** 2 for d in diffs) / (n - 1) if n > 1 else 0.0
+    return 100 * mean, 100 * 1.96 * math.sqrt(var / n)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--games", default="data/games.jsonl")
+    parser.add_argument("--engine", default="engines/patricia")
+    parser.add_argument("--weights", default="style/weights.json")
+    parser.add_argument("--positions", type=int, default=1000)
+    parser.add_argument("--movetime", type=int, default=100, help="ms per search")
+    parser.add_argument("--candidates", type=int, default=5)
+    parser.add_argument("--margins", default="0,5,10,15,25,50,100", help="StyleMargin values to evaluate")
+    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", default=None, help="save raw results as JSON")
+    args = parser.parse_args(argv)
+
+    margins = [int(m) for m in args.margins.split(",")]
+    positions = sample_positions(args.games, args.positions, args.seed)
+    tasks = [(fen, played, phase, args.movetime, args.candidates, margins) for fen, played, phase in positions]
+    print(f"{len(tasks)} positions from held-out games, {args.movetime} ms per search, "
+          f"K={args.candidates}, {args.workers} workers")
+
+    start = time.time()
+    with ProcessPoolExecutor(args.workers, initializer=_init_worker,
+                             initargs=(str(Path(args.engine).resolve()), args.weights)) as pool:
+        results = list(pool.map(_evaluate, tasks, chunksize=8))
+    print(f"done in {time.time() - start:.0f}s\n")
+
+    patricia = [r["patricia"] == r["played"] for r in results]
+    model = [r["model"] == r["played"] for r in results]
+    print(f"{'pick':<24}{'matches me':>11}{'vs Patricia':>22}{'avg survivors':>15}")
+    print(f"{'Patricia (MultiPV 1)':<24}{100 * rate(patricia):>10.1f}%")
+    print(f"{'style model alone':<24}{100 * rate(model):>10.1f}%")
+    summary = {"positions": len(results), "patricia": rate(patricia), "model": rate(model), "davinci": {}}
+    for m in margins:
+        hits = [r["davinci"][m] == r["played"] for r in results]
+        diff, ci = paired_diff(hits, patricia)
+        surv = [r["survivors"].get(m, 1) for r in results]
+        print(f"{f'DaVinci margin {m / 10:g}%':<24}{100 * rate(hits):>10.1f}%"
+              f"{f'{diff:+.1f} ± {ci:.1f} pp':>22}{sum(surv) / len(surv):>15.2f}")
+        summary["davinci"][m] = {"rate": rate(hits), "diff_pp": diff, "ci_pp": ci}
+
+    print("\nBy phase (DaVinci at the default margin 1.5% where evaluated):")
+    m = 15 if 15 in margins else margins[0]
+    for p, name in enumerate(PHASES):
+        sub = [r for r in results if r["phase"] == p]
+        if sub:
+            pat = rate([r["patricia"] == r["played"] for r in sub])
+            dav = rate([r["davinci"][m] == r["played"] for r in sub])
+            print(f"  {name:<11}{len(sub):>6} positions   Patricia {100 * pat:5.1f}%   DaVinci {100 * dav:5.1f}%")
+
+    if args.out:
+        Path(args.out).write_text(json.dumps({"summary": summary, "results": results}, indent=1))
+        print(f"\nSaved {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

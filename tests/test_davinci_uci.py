@@ -14,7 +14,11 @@ import time
 from pathlib import Path
 
 import chess
+import numpy as np
 import pytest
+
+from style.features import NUM_FEATURES
+from style.train import save_weights
 
 REPO = Path(__file__).resolve().parent.parent
 FAKE = REPO / "tests" / "fake_engine.py"
@@ -70,6 +74,15 @@ def fake_log(tmp_path):
     return tmp_path / "fake.log"
 
 
+def weights_file(path, **values):
+    """A weights.json where feature fN has weight values['fN'] and everything else is 0."""
+    w = np.zeros(NUM_FEATURES)
+    for key, value in values.items():
+        w[int(key[1:])] = value
+    save_weights(path, w, {})
+    return path
+
+
 def start(tmp_path, fake_log, mode="normal", engine=None):
     if engine is None:
         engine = tmp_path / "fake_engine"
@@ -81,6 +94,8 @@ def start(tmp_path, fake_log, mode="normal", engine=None):
     driver.send("uci")
     driver.expect("uciok")
     driver.send(f"setoption name BaseEnginePath value {engine}")
+    # All-zero style weights: every candidate ties, so the engine's order decides.
+    driver.send(f"setoption name ModelPath value {weights_file(tmp_path / 'zero.json')}")
     driver.send("isready")
     driver.expect("readyok")
     return driver
@@ -107,6 +122,16 @@ def legal(fen_or_board, uci):
 
 def log_lines(fake_log):
     return fake_log.read_text().splitlines() if fake_log.exists() else []
+
+
+def wait_for_log(fake_log, line, timeout=3.0):
+    """The base engine logs commands as it reads them, a moment after DaVinci sends them."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if line in log_lines(fake_log):
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def test_uci_handshake(tmp_path):
@@ -140,11 +165,13 @@ def test_go_clock_plays_legal_move_and_forwards_info(make, fake_log):
     assert "go movetime 1900" in sent  # 60000/30 - 100 ms overhead
     assert "setoption name MultiPV value 5" in sent  # Candidates default
     assert "setoption name Skill_Level value 21" in sent  # full strength, only because Fake advertises it
+    assert "setoption name Move_Overhead value 10" in sent  # DaVinci handles overhead itself
     assert "position startpos moves e2e4" in sent
 
 
 def test_passthrough_plays_base_engine_move(make):
     d = make()
+    d.send("setoption name StyleOff value true")
     d.send("position startpos")
     d.send("go movetime 300")
     # Fake plays the first legal move in UCI order from the start position.
@@ -170,9 +197,50 @@ def test_hash_and_threads_forwarded(make, fake_log):
     d.send("setoption name Threads value 2")
     d.send("isready")
     d.expect("readyok")
-    sent = log_lines(fake_log)
-    assert "setoption name Hash value 256" in sent
-    assert "setoption name Threads value 2" in sent
+    assert wait_for_log(fake_log, "setoption name Hash value 256")
+    assert wait_for_log(fake_log, "setoption name Threads value 2")
+
+
+def test_style_choice_overrides_engine(make, tmp_path):
+    # Fake's lines from the start: a2a3 cp 100, a2a4 cp 90, b1a3 cp 80, ... With the default
+    # 1.5% margin only a2a3 and a2a4 survive. These weights like "rank +2", so a2a4 wins.
+    d = make()
+    d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f805=3.0)}")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a4"
+    assert any("style prefers a2a4 over a2a3" in line for line in d.seen)
+
+
+def test_style_margin_limits_choice(make, tmp_path):
+    # b1c3 (cp 70, about 2.7% worse than a2a3) is liked, but outside a 1.5% margin.
+    d = make()
+    d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f466=5.0)}")  # N to c3: 384 + 1*64 + 18
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a3"
+    d.send("setoption name StyleMargin value 30")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove b1c3"
+
+
+def test_style_off_ignores_weights(make, tmp_path):
+    d = make()
+    d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f805=3.0)}")
+    d.send("setoption name StyleOff value true")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a3"
+
+
+def test_missing_weights_falls_back_to_engine(make, tmp_path):
+    d = make()
+    d.send(f"setoption name ModelPath value {tmp_path / 'nope.json'}")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a3"
+    assert any("can't load style weights" in line for line in d.seen)
 
 
 def test_single_legal_move_is_instant(make, fake_log):
@@ -199,6 +267,7 @@ def test_base_engine_crash_still_answers(make):
 
 def test_illegal_base_move_falls_back_to_top_line(make):
     d = make(mode="illegal")
+    d.send("setoption name StyleOff value true")
     d.send("position startpos")
     d.send("go movetime 300")
     assert d.expect("bestmove") == "bestmove a2a3"  # multipv 1 line, not Fake's illegal e2e5

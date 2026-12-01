@@ -52,6 +52,7 @@ for raw in sys.stdin:
         out("option name Threads type spin default 1 min 1 max 64")
         out("option name MultiPV type spin default 1 min 1 max 255")
         out("option name Skill_Level type spin default 21 min 1 max 21")
+        out("option name Move_Overhead type spin default 50 min 0 max 5000")
         out("uciok")
     elif cmd == "isready":
         out("readyok")

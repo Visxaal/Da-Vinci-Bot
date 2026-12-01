@@ -1,7 +1,8 @@
 """DaVinci: the UCI engine a GUI or lichess-bot talks to (DESIGN.md section 6).
 
-Milestone 5: passthrough. DaVinci collects Patricia's MultiPV candidates and logs them,
-but always plays Patricia's own best move. Milestone 6 adds the style choice.
+DaVinci asks Patricia for its top `Candidates` moves, drops those more than `StyleMargin`
+worse in win probability than the best, and plays the one the style model likes most
+(wrapper/select.py). With StyleOff it plays Patricia's own move.
 
 Threads: the main thread reads commands from stdin. Each `go` runs in a search thread,
 so `stop`, `isready` and `quit` are handled while the base engine is thinking.
@@ -13,13 +14,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import chess
+import numpy as np
 
+from style.model import WeightsError, load_weights
 from wrapper.base_engine import BaseEngine, BaseEngineError, SearchResult
+from wrapper.select import choose_move
 from wrapper.timeman import search_time_ms
 from wrapper.uci_parse import Candidate, parse_go, parse_position, parse_setoption
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FULL_STRENGTH = 21  # Patricia's Skill_Level; lower values switch it to "human" mode
+# Patricia subtracts its own Move_Overhead (default 50 ms) from every movetime. DaVinci's
+# MoveOverhead already covers the delay, so keep Patricia's small.
+BASE_MOVE_OVERHEAD_MS = 10
 
 
 @dataclass
@@ -85,6 +92,8 @@ class DaVinci:
         self.base: BaseEngine | None = None
         self.base_path: Path | None = None
         self.search_thread: threading.Thread | None = None
+        self.weights: np.ndarray | None = None
+        self.weights_path: Path | None = None
 
     # --- output ---------------------------------------------------------------
 
@@ -110,12 +119,25 @@ class DaVinci:
             for name in FORWARDED:
                 base.set_option(name, self.values[name])
             base.set_option("Skill_Level", FULL_STRENGTH)
+            base.set_option("Move_Overhead", BASE_MOVE_OVERHEAD_MS)
             base.isready()
         except BaseEngineError:
             base.quit()
             raise
         self.base, self.base_path = base, path
         return base
+
+    def ensure_weights(self) -> np.ndarray | None:
+        """Load the style weights from ModelPath (once per path). None if they can't be loaded."""
+        path = resolve_path(self.values["ModelPath"])
+        if self.weights_path != path:
+            self.weights_path = path
+            try:
+                self.weights = load_weights(path)
+            except (OSError, ValueError, WeightsError) as e:
+                self.weights = None
+                self.note(f"error: can't load style weights ({e}); playing Patricia's moves")
+        return self.weights
 
     def close_base(self) -> None:
         if self.base is not None:
@@ -151,6 +173,8 @@ class DaVinci:
                     self.ensure_base()
                 except BaseEngineError as e:
                     self.note(f"error: {e}")
+                if not self.values["StyleOff"]:
+                    self.ensure_weights()
             self.send("readyok")
         elif cmd == "setoption":
             self.wait_for_search()
@@ -241,14 +265,20 @@ class DaVinci:
             self.close_base()
 
         move, reason = self.choose(board, result)
-        candidates = describe(result.ranked()) if result else "none"
         patricia = result.bestmove if result else "none"
-        self.note(f"patricia {patricia} | candidates {candidates} | played {move} ({reason})")
+        self.note(f"patricia {patricia} | played {move} | {reason}")
         self.send(f"bestmove {move}")
 
     def choose(self, board: chess.Board, result: SearchResult | None) -> tuple[str, str]:
-        """Milestone 5: play the base engine's move. If it's missing or illegal, fall back to
-        its best legal MultiPV line, and failing that to any legal move."""
+        """The style choice among Patricia's candidates. With StyleOff (or no weights), play
+        Patricia's move. If that's missing or illegal, fall back to its best legal MultiPV line,
+        and failing that to any legal move."""
+        if result is not None and not self.values["StyleOff"]:
+            weights = self.ensure_weights()
+            if weights is not None:
+                choice = choose_move(board, result.ranked(), weights, self.values["StyleMargin"])
+                if choice is not None:
+                    return choice.move, choice.reason
 
         def is_legal(uci: str | None) -> bool:
             try:
@@ -258,7 +288,7 @@ class DaVinci:
 
         if result is not None:
             if is_legal(result.bestmove):
-                return result.bestmove, "passthrough"
+                return result.bestmove, f"passthrough; candidates {describe(result.ranked())}"
             for candidate in result.ranked():
                 if is_legal(candidate.move):
                     return candidate.move, "fallback: base engine move missing or illegal"
