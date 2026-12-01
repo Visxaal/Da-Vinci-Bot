@@ -1,0 +1,269 @@
+# Prado Bot: a chess engine that plays like a stronger version of me
+
+## 1. Goal
+
+Build a UCI chess engine that plays at close to full engine strength but picks its moves the way I would. The idea is "my style with the blunders removed." A strong base engine supplies the candidate moves. A style model trained on my own games picks which of those candidates to play.
+
+It has to run two ways:
+
+1. Offline on my MacBook Air (Apple Silicon, arm64), loaded into any chess GUI as a normal UCI engine.
+2. As a Lichess bot account through `lichess-bot`, so people (including me) can play it online.
+
+## 2. Decisions already made
+
+| Decision | Choice |
+|---|---|
+| Base engine | Patricia 5.x (Adam Kulju) for phase 1. It is aggressive, very strong, and supports `MultiPV`. Patricia is an original engine, not a Stockfish derivative. Its net is trained on data from the author's engine Willow. My own engine replaces it in phase 2 (section 2.1). |
+| Strength target | As strong as possible. Style only chooses between moves the engine considers nearly equal. |
+| Style source | My rated games: Chess.com `TheMetAndModern` (since Sept 2017), Chess.com `MetAndModern`, Lichess `vou6`. About 4,000 games total. |
+| Style model | Linear "conditional logit" over legal moves using hand-built features (section 5). It is small, fast, easy to inspect, and has no GPU dependency. |
+| Language | Python 3 for everything except the base engine. Use `python-chess` for board logic and UCI. |
+| Platforms | macOS arm64 first. Keep paths configurable so Linux also works. |
+| Who writes the code | I write all product code. Claude writes the tests first for each milestone, explains concepts and reviews my code (section 2.2). |
+
+## 2.1 Phases
+
+I want the engine to end up being my own, but I want the style idea proven first. So the work is staged:
+
+1. **Phase 1 (this document): style layer on a borrowed engine.** Patricia does the search. I build the data pipeline, features, style model and wrapper. This tests the part nobody else has built and gives a strong, playable bot early.
+2. **Phase 2: my own engine.** Written in C++ or Rust (decide at the start of phase 2). It speaks UCI with `MultiPV`, so it drops into `BaseEnginePath` with no other changes. Patricia becomes the benchmark opponent, and progress is measured in Elo against it.
+3. **Phase 3 (optional): style inside the search.** Use the style model inside my own engine, for example for move ordering, so style shapes what the engine looks at and not only which top move it picks.
+
+Phase 2 and 3 are out of scope for this document. The one constraint they put on phase 1: **the wrapper must stay engine-agnostic.** Nothing in `prado.py` may depend on Patricia beyond standard UCI and `MultiPV`. Patricia-specific options (like `Skill_Level`) are only sent if the engine advertises them.
+
+### Approaches considered
+
+| Approach | Trade-off | Outcome |
+|---|---|---|
+| Write my own engine first, then add style | Fully mine from day one, but much weaker than Patricia for a long time (a Python engine by several hundred Elo), and the style experiment waits on it | Rejected |
+| Borrowed engine permanently | Strongest and simplest, but the engine is never mine | Rejected |
+| **Staged: borrowed engine now, my own engine later in the same slot** | Style idea is tested first on a strong base. Going my own way stays possible and Patricia becomes the yardstick | **Picked** |
+
+For who writes the code, the options were: I write everything with Claude explaining and reviewing (A), Claude writes the plumbing and I write the core (B), or Claude writes the tests first (C). **I picked A plus C.**
+
+## 2.2 How we work
+
+- **I write all product code**: everything under `data/`, `style/`, `prado.py` and `tools/`.
+- **Claude writes the tests first** for each milestone, as `pytest` files under `tests/`, plus any fixtures they need (sample API responses, test FENs). A milestone is done when its tests pass and its acceptance check (section 11) is met.
+- **Claude explains and reviews.** Each milestone starts with a short explanation of the concepts and the python-chess / numpy pieces it needs. Claude reviews my code when I ask, but does not write product code for me.
+- **It has been a long time since I coded.** So milestones are broken into small steps, each with its own tests, and the first steps double as a Python refresher. Pace matters more than speed.
+- **Tests never hit the network.** API code is tested against saved sample responses in `tests/fixtures/`.
+- **Mac-only steps are mine.** Claude works in a Linux cloud machine. It can build Patricia on Linux to check things, but the macOS build, GUI testing and running the Lichess bot happen on my Mac.
+
+### Testability rules that shape the code
+
+These exist so tests can be written before the code:
+
+- Feature extraction is a pure function: `features(board, move) -> list[int]` (sorted active indices), in `style/features.py`.
+- Move selection is a pure function with no engine or I/O: given candidates (move, score) from the engine, the margin and the style weights, return the chosen move and a reason string. Section 6 steps 4 to 7 live here.
+- Time budgeting is a pure function of the `go` parameters.
+- The UCI wrapper is tested end to end against a small fake UCI engine in `tests/` that returns fixed `MultiPV` lines, so wrapper tests never need Patricia.
+
+## 3. Architecture
+
+```
+GUI or lichess-bot
+      |
+      |  UCI
+      v
+prado.py  (UCI engine wrapper, Python)
+      |
+      |-- style model (weights.json, loaded once)
+      |
+      |  UCI, MultiPV = K
+      v
+Patricia binary (subprocess)
+```
+
+For each move the wrapper:
+
+1. Asks Patricia for the top K moves (MultiPV) within a time budget.
+2. Drops every candidate that is meaningfully worse than the best one.
+3. Scores the survivors with the style model.
+4. Plays the survivor I would be most likely to play.
+
+## 4. Data pipeline (`data/fetch.py`)
+
+### Sources
+
+- Chess.com: `https://api.chess.com/pub/player/{user}/games/archives` returns a list of monthly archive URLs. Each archive returns JSON with a `games` array. Each game has `pgn`, `rules`, `rated`, `time_class`, `end_time`, and `white`/`black` objects with `username` and `result`.
+- Lichess: `https://lichess.org/api/games/user/vou6?rated=true&perfType=bullet,blitz,rapid,classical&moves=true` with header `Accept: application/x-ndjson`. One JSON object per line. Use `moves` (space-separated SAN), `players`, `winner`, `status`, `speed`, `variant`.
+
+### Rules
+
+- Keep only `rules == "chess"` (Chess.com) or `variant == "standard"` (Lichess), and rated games only.
+- Determine my color by username: case-insensitive match on `metandmodern` for Chess.com, `vou6` for Lichess.
+- Chess.com bot games are not exposed by the public API. Do not expect them.
+- Chess.com throttles repeated pulls hard (12 to 40 seconds per request after a few full downloads). Fetch sequentially, cache every archive to `data/raw/` as soon as it arrives, and skip archives already cached. Never re-download the full history in a loop.
+- Send a descriptive `User-Agent` header with contact info on Chess.com requests.
+- Write a single normalized file `data/games.jsonl` with one record per game: `{src, time_class, my_color, result (W/D/L), termination, end_time, san_moves[]}`.
+
+## 5. Style model
+
+### Training examples
+
+- Replay every game. At each position where it is my turn and there are at least 2 legal moves, make one example: the full list of legal moves, each turned into a feature vector, plus the index of the move I actually played.
+- Split train and test by game, not by position (for example, every 10th game goes to test). Otherwise positions from the same game leak across the split.
+- About 140k of my positions exist. Using all of them is fine on a laptop. Subsample (around 40%) during development to iterate faster.
+
+### Features
+
+All features are binary indices into one sparse vector of size 815. Everything is from the mover's point of view: for Black, flip ranks so rank 1 is always "my back rank." Square index = `rank * 8 + file` after flipping. Piece order: P=0, N=1, B=2, R=3, Q=4, K=5. Values: P=1, N=3, B=3, R=5, Q=9, K=0.
+
+| Index | Feature |
+|---|---|
+| 0 to 383 | `piece * 64 + from_square` |
+| 384 to 767 | `384 + piece * 64 + to_square` |
+| 768 to 773 | Captured piece: 768 none, 769 + piece type otherwise (en passant counts as pawn) |
+| 774 | Move gives check |
+| 775 / 776 | Castles kingside / queenside |
+| 777 / 778 | Promotes to queen / underpromotes |
+| 779 | After the move, the destination square is attacked by the opponent |
+| 780 | 779 and the destination is not defended by me |
+| 781 | 779 and value(moved piece, or promoted piece) > value(captured) + 1. This is a "sacrifice or offer" flag |
+| 782 to 786 | Change in Chebyshev distance to the enemy king: <= -2, -1, 0, +1, >= +2 |
+| 787 to 804 | `787 + phase * 6 + piece`. Phase 0 = fullmove <= 10, phase 2 = total non-pawn material on board <= 26, otherwise phase 1 |
+| 805 to 809 | Change in my relative rank: >= +2, +1, 0, -1, <= -2 |
+| 810 | Pawn move onto a file within 1 of the enemy king's file (pawn storm) |
+| 812 | The moving piece was attacked before the move (escape) |
+| 813 | Capture of a piece the opponent does not defend (free material) |
+| 814 | Destination is within Chebyshev distance 2 of the enemy king |
+
+Implementation notes:
+
+- For castling, use the king's real destination (g1/c1, g8/c8) for the "attacked after move" checks. In `python-chess`, a castling move's `to_square` may be the rook square depending on how the move was built.
+- "Attacked" and "defended" checks are direct attackers only. Ignore pins and x-rays. That keeps the feature definition simple and stable.
+- Put the feature code in one module (`style/features.py`) shared by training and the engine. Training/serving skew here will silently ruin the model.
+
+### Model and training
+
+- Score of a move = sum of the weights of its active features.
+- P(move | position) = softmax of scores over all legal moves in that position.
+- Loss = negative log-likelihood of the move I played, plus L2 regularization (start with 1e-4).
+- Optimizer: Adam, lr 0.05 to start, 10 to 20 epochs, early stopping on test loss. Plain numpy is enough. If it is too slow, use PyTorch with `EmbeddingBag`.
+- Save as `style/weights.json` (815 floats plus a version string).
+
+### What "good" looks like
+
+Report these on the held-out games:
+
+- Top-1 accuracy (the model's top move equals my move). Random guessing is about 3%. Aim for 25% or more.
+- Top-3 accuracy.
+- Mean log-likelihood per position.
+- Accuracy by phase (opening, middlegame, endgame).
+- A printout of the 20 largest positive and 20 largest negative non-square weights, so I can sanity check the style. Checks, pieces moving toward the king and pawn storms should come out positive.
+
+## 6. Engine wrapper (`prado.py`)
+
+### UCI behavior
+
+- Implement `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption`.
+- On `uci`, print `id name Prado` and `id author Caleb`, then the options below.
+- Forward `info` lines from Patricia so GUIs show depth and score.
+- Always answer `go` with a legal `bestmove`, even on errors. Fall back to Patricia's top move.
+
+### Options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `BaseEnginePath` | string | `./engines/patricia` | Path to the Patricia binary |
+| `ModelPath` | string | `./style/weights.json` | Style weights |
+| `Candidates` | spin 1..8 | 5 | MultiPV count sent to Patricia |
+| `StyleMargin` | spin 0..100 | 15 | Max win-probability loss allowed, in tenths of a percent (15 = 1.5%) |
+| `StyleOff` | check | false | Play Patricia's top move. Used for A/B testing |
+| `Hash`, `Threads` | spin | passthrough | Forwarded to Patricia |
+
+Keep Patricia's own `Skill_Level` at 21 (full strength). Below 21, Patricia switches to a "human" mode, which would fight the style layer.
+
+### Move selection per `go`
+
+1. If only one legal move exists, play it immediately.
+2. Work out a time budget from `wtime/btime/winc/binc/movetime/movestogo`. Start simple: `budget = remaining / 30 + 0.8 * increment`, clamped to at least 50 ms. Leave a safety overhead, since this is two processes and Python.
+3. Run Patricia with `MultiPV = Candidates` for the budget. Collect each line's first move and score.
+4. Convert each score to win probability: `wp(cp) = 100 / (1 + exp(-0.00368208 * cp))`. Treat mate for me as 100 and mate against me as 0.
+5. If the best line is a forced mate for me, play it with no style override.
+6. Keep candidates where `wp(best) - wp(candidate) <= StyleMargin / 10`. Never keep a candidate that walks into a forced mate when the best line does not.
+7. Score the survivors with the style model and play the highest. Break ties by Patricia's order.
+8. Log (stderr or `info string`) which move Patricia preferred, which move was played, and why. That is needed for debugging and for the "where does it differ from Patricia" report.
+
+Known trade-off: MultiPV splits search effort, so Patricia searches less deeply per line than with MultiPV 1. Measure the cost (section 7). If it is too high, try `Candidates = 3`, or run MultiPV 1 for the first 60% of the budget and MultiPV K only for the rest.
+
+## 7. Building Patricia on Apple Silicon
+
+- Clone `https://github.com/Adam-Kulju/Patricia`. The engine lives in `engine/` with a `Makefile`, and the NNUE nets are in the repo.
+- The default target uses `-march=native`, which Apple clang on arm64 may reject. The Makefile also has an `aarch64` target, but it adds `-static-libgcc` and `-static-libstdc++`, which macOS does not support. Build with something like `make CXXFLAGS="-O3 -mcpu=apple-m1 -std=c++20 -ffast-math -pthread"`, and adjust until it compiles.
+- The NNUE code has a SIMD header (`src/simd.h`). Confirm it uses NEON on arm64 and does not fall back to slow scalar code. Compare nodes per second against the speed reported by `bench`.
+- Smoke test: `printf "uci\nisready\nposition startpos\ngo movetime 1000\nquit\n" | ./patricia`.
+
+## 8. Lichess bot
+
+- Bot account name: `PradoBot` (Lichess usernames allow letters, numbers, `_` and `-`, no spaces). Fallbacks: `Prado_Bot`, `Prado-Bot`.
+- I create a new Lichess account for the bot myself. It must have no games played. Then I upgrade it to a bot account with a personal API token that has the `bot:play` scope. I do the token and upgrade steps myself and keep the token out of the repo.
+- Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `prado.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
+- Start by accepting only casual blitz and rapid challenges. Add rated play later.
+- The Mac has to stay awake while the bot is online (`caffeinate -i`).
+
+## 9. Repo layout
+
+```
+prado/
+  README.md
+  DESIGN.md              (this file)
+  data/
+    fetch.py
+    raw/                 (cached API responses, gitignored)
+    games.jsonl          (gitignored)
+  style/
+    features.py
+    build_dataset.py
+    train.py
+    weights.json
+  prado.py            (UCI wrapper)
+  engines/
+    patricia             (built binary, gitignored)
+  tools/
+    match.sh             (fastchess or cutechess A/B matches)
+    eas.py               (EAS scoring, section 10)
+    explain.py           (replay a game and show where Prado differs from Patricia)
+  tests/
+  lichess-bot/           (git submodule or separate clone)
+```
+
+## 10. Evaluation and acceptance criteria
+
+1. **Feature parity test.** Unit tests on fixed FENs with hand-checked feature lists, including castling, en passant, promotion, a pinned defender, and a move that gives check.
+2. **Style test.** On held-out positions from my games, the wrapper's chosen move should match my actual move more often than plain Patricia's top move does. Target: at least 5 percentage points better. Run the wrapper at a short fixed time, for example 100 ms.
+3. **Strength test.** 200+ games, Prado vs plain Patricia (`StyleOff=true`), same time control (for example 10+0.1), balanced openings, using `fastchess` or `cutechess-cli`. Target: lose no more than about 50 Elo. Report the Elo difference with error bars.
+4. **Aggression test.** Score both engines' games with Stefan Pohl's EAS rules (scoring explanation: `https://www.sp-cc.de/files/eas_scoring_explanation.txt`). Prado should be at least as aggressive as plain Patricia. A sacrifice counts when the side is down at least 1 pawn of material for 8+ plies.
+5. **Robustness.** 50 bullet games (1+0) with no illegal moves, no time losses and no crashes.
+
+## 11. Milestones
+
+1. Fetch and normalize data. Print game counts by site, time control and result.
+2. Features plus unit tests.
+3. Build the dataset and train. Print accuracy metrics and top weights.
+4. Build Patricia on the Mac and pass the smoke test.
+5. UCI wrapper with `StyleOff`, so it starts as a pure passthrough. Load it in a GUI and play a game.
+6. Turn on style selection. Run the style and strength tests.
+7. Tune `StyleMargin` and `Candidates` from the test results.
+8. Lichess bot.
+
+## 12. Later ideas (not in v1)
+
+- Train only on my moves that a quick engine check rates as not mistakes, so the model learns "good me" instead of "average me."
+- Weight recent games more, since my style has changed over time.
+- Opening book built from my own repertoire (my most common lines) for the first 6 to 10 moves.
+- Swap the linear model for a small neural net, or fine-tune a Maia network on my games, if the linear model plateaus.
+- An "explain" mode that annotates a game with "Patricia wanted X, you would play Y."
+
+## 13. Clarifications (Claude's calls, check these)
+
+Gaps found while reviewing this document. Each was settled as below so tests can be written. Override any of them.
+
+1. **Feature 811 is unused.** The table jumps from 810 to 812. Index 811 stays reserved and is always 0, so the vector size stays 815 and later indices don't shift.
+2. **Phase order (787 to 804).** Phase 0 wins if fullmove <= 10. Otherwise phase 2 if non-pawn material for both sides combined (N=3, B=3, R=5, Q=9) is <= 26. Otherwise phase 1. The piece is the moving piece.
+3. **"Before" vs "after" for attack features.** 779 and 780 are measured on the board after the move. 812 (escape) and 813 (free material) are measured on the board before the move.
+4. **Username matching.** My color is the side whose username equals the account being fetched (case-insensitive), not a substring match. This keeps `MetAndModern` from matching `TheMetAndModern` by accident.
+5. **API test fixtures are hand-made** from the documented response formats, not downloaded. Tests never call Chess.com or Lichess.
+6. **Project skeleton.** Claude sets up the non-product files: `.gitignore`, `requirements.txt` (python-chess, numpy, requests, pytest), `pytest` config and the empty `tests/` layout. Python 3.11 or newer in a virtual environment.
+7. **`weights.json` carries a feature-version string** as well as the model version. The engine refuses to load weights whose feature version doesn't match `style/features.py`, which guards against the training/serving skew warned about in section 5.
