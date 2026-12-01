@@ -191,3 +191,13 @@ def test_verified_candidates_go_through_choose_move():
     # If the check shows e2e4 is much worse, Patricia's move stands.
     candidates = [c(1, "b1c3", cp=30), from_reply("e2e4", c(1, "e7e5", cp=120))]
     assert choose_move(START, candidates, prefer(PAWN_TO_E4), margin=15).move == "b1c3"
+
+
+def test_within_margin():
+    from wrapper.select import within_margin
+
+    assert within_margin(c(1, "b1c3", cp=30), c(0, "e2e4", cp=25), 15)
+    assert not within_margin(c(1, "b1c3", cp=30), c(0, "e2e4", cp=-30), 15)
+    assert within_margin(c(1, "b1c3", cp=30), c(0, "e2e4", cp=-30), 100)
+    assert not within_margin(c(1, "b1c3", mate=4), c(0, "e2e4", cp=900), 1000)  # never give up mate
+    assert not within_margin(c(1, "b1c3", cp=-1500), c(0, "e2e4", mate=-3), 1000)  # never walk into mate

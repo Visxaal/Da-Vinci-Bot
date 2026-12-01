@@ -22,9 +22,10 @@ from pathlib import Path
 import chess
 import numpy as np
 
+from style.book import Book
 from style.model import WeightsError, load_weights
 from wrapper.base_engine import BaseEngine, BaseEngineError, SearchResult
-from wrapper.select import choose_move, from_reply, style_checks
+from wrapper.select import choose_move, from_reply, style_checks, win_prob, within_margin
 from wrapper.timeman import PANIC_SEARCH_MS, search_time_ms
 from wrapper.uci_parse import Candidate, append_move, parse_go, parse_position, parse_setoption
 
@@ -79,6 +80,9 @@ OPTIONS = [
     Option("StyleOff", "check", False),
     Option("SearchMode", "combo", "verify", choices=("verify", "multipv")),
     Option("StyleChecks", "spin", 2, 0, 8),  # verify mode: style favourites to check
+    Option("OwnBook", "check", True),  # play my own opening moves (style/book.py)
+    Option("BookPath", "string", "./style/book.json"),
+    Option("BookMargin", "spin", 50, 0, 1000),  # tenths of a percent a book move may lose
     Option("MoveOverhead", "spin", 100, 0, 5000),
     Option("Hash", "spin", 32, 1, 131072),  # forwarded to the base engine
     Option("Threads", "spin", 1, 1, 1024),  # forwarded to the base engine
@@ -90,7 +94,8 @@ PROFILES = {
     "davinci": {"name": "DaVinci", "defaults": {}},
     "little": {
         "name": "Little DaVinci",
-        "defaults": {"Candidates": 8, "StyleMargin": 100, "StyleTemperature": 100, "SearchMode": "multipv"},
+        "defaults": {"Candidates": 8, "StyleMargin": 100, "StyleTemperature": 100, "SearchMode": "multipv",
+                     "BookMargin": 100},
     },
 }
 
@@ -126,6 +131,8 @@ class DaVinci:
         self.search_thread: threading.Thread | None = None
         self.weights: np.ndarray | None = None
         self.weights_path: Path | None = None
+        self.book: Book | None = None
+        self.book_path: Path | None = None
 
     # --- output ---------------------------------------------------------------
 
@@ -171,6 +178,27 @@ class DaVinci:
                 self.note(f"error: can't load style weights ({e}); playing Patricia's moves")
         return self.weights
 
+    def ensure_book(self) -> Book | None:
+        """Load the opening book from BookPath (once per path). None if off or unavailable."""
+        if not self.values["OwnBook"]:
+            return None
+        path = resolve_path(self.values["BookPath"])
+        if self.book_path != path:
+            self.book_path = path
+            try:
+                self.book = Book.load(path)
+            except (OSError, ValueError, KeyError) as e:
+                self.book = None
+                self.note(f"error: can't load opening book ({e}); playing without it")
+        return self.book
+
+    def book_move(self, board: chess.Board) -> str | None:
+        """My book move here (most common, or sampled when StyleTemperature > 0), or None."""
+        book = self.ensure_book()
+        if book is None:
+            return None
+        return book.pick(board, sample=self.values["StyleTemperature"] > 0, rng=self.rng)
+
     def close_base(self) -> None:
         if self.base is not None:
             self.base.quit()
@@ -207,6 +235,7 @@ class DaVinci:
                     self.note(f"error: {e}")
                 if not self.values["StyleOff"]:
                     self.ensure_weights()
+                    self.ensure_book()
             self.send("readyok")
         elif cmd == "setoption":
             self.wait_for_search()
@@ -295,9 +324,17 @@ class DaVinci:
         style_on = not self.values["StyleOff"]
         verify = (style_on and self.values["SearchMode"] == "verify" and budget_ms is not None
                   and self.values["StyleChecks"] > 0 and self.ensure_weights() is not None)
+        book_move = self.book_move(board) if style_on and budget_ms is not None else None
         try:
             base = self.ensure_base()
-            if verify:
+            if book_move is not None:
+                # Patricia searches as usual; the book move gets one check with the rest of the time.
+                main_ms = max(PANIC_SEARCH_MS, int(budget_ms * MAIN_SEARCH_SHARE))
+                base.set_multipv(self.values["Candidates"] if self.values["SearchMode"] == "multipv" else 1)
+                result = base.search(self.position_cmd, f"go movetime {main_ms}", main_ms)
+                if result.bestmove != book_move:
+                    checked = self.check_moves(base, board, [book_move], budget_ms - main_ms)
+            elif verify:
                 main_ms = max(PANIC_SEARCH_MS, int(budget_ms * MAIN_SEARCH_SHARE))
                 base.set_multipv(1)
                 result = base.search(self.position_cmd, f"go movetime {main_ms}", main_ms)
@@ -309,7 +346,7 @@ class DaVinci:
             self.note(f"error: {e}; falling back")
             self.close_base()
 
-        move, reason = self.choose(board, result, checked)
+        move, reason = self.choose(board, result, checked, book_move)
         patricia = result.bestmove if result else "none"
         self.note(f"patricia {patricia} | played {move} | {reason}")
         self.send(f"bestmove {move}")
@@ -320,7 +357,11 @@ class DaVinci:
         if self.stop_requested or result.bestmove is None:
             return []
         moves = style_checks(board, self.weights, exclude=result.bestmove, count=self.values["StyleChecks"])
-        if not moves:
+        return self.check_moves(base, board, moves, remaining_ms)
+
+    def check_moves(self, base: BaseEngine, board: chess.Board, moves: list[str], remaining_ms: int) -> list[Candidate]:
+        """Score each move with a short search of the position after it (sharing the time)."""
+        if not moves or self.stop_requested:
             return []
         each_ms = max(PANIC_SEARCH_MS, remaining_ms // len(moves))
         checked = []
@@ -343,10 +384,30 @@ class DaVinci:
         return checked
 
     def choose(self, board: chess.Board, result: SearchResult | None,
-               checked: list[Candidate] | None = None) -> tuple[str, str]:
-        """The style choice among Patricia's candidates. With StyleOff (or no weights), play
-        Patricia's move. If that's missing or illegal, fall back to its best legal MultiPV line,
-        and failing that to any legal move."""
+               checked: list[Candidate] | None = None, book_move: str | None = None) -> tuple[str, str]:
+        """My book move if it passes its check; otherwise the style choice among Patricia's
+        candidates. With StyleOff (or no weights), play Patricia's move. If that's missing or
+        illegal, fall back to its best legal MultiPV line, and failing that to any legal move."""
+        prefix = ""
+        if book_move is not None and result is not None and not self.values["StyleOff"]:
+            counts = self.book.entry(board) if self.book else {}
+            desc = f"book {book_move} ({counts.get(book_move, 0)} of {sum(counts.values())} games)"
+            line1 = result.ranked()[:1]
+            if result.bestmove == book_move:
+                return book_move, f"{desc}, Patricia agrees"
+            if line1 and checked:
+                best, mine = line1[0], checked[0]
+                scores = f"wp {win_prob(mine):.1f} vs Patricia's {best.move} {win_prob(best):.1f}"
+                if within_margin(best, mine, self.values["BookMargin"]):
+                    return book_move, f"{desc}: {scores}"
+                prefix = f"{desc} rejected ({scores}); "
+            checked = []  # the book check isn't a style candidate
+
+        move, reason = self._choose_style(board, result, checked)
+        return move, prefix + reason
+
+    def _choose_style(self, board: chess.Board, result: SearchResult | None,
+                      checked: list[Candidate] | None) -> tuple[str, str]:
         if result is not None and not self.values["StyleOff"]:
             weights = self.ensure_weights()
             if weights is not None:

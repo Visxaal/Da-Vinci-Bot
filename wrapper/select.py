@@ -33,6 +33,17 @@ def _mated(candidate: Candidate) -> bool:
     return candidate.mate is not None and candidate.mate <= 0
 
 
+def within_margin(best: Candidate, candidate: Candidate, margin: int) -> bool:
+    """Is `candidate` acceptable next to the engine's `best` line? Same rules as choose_move:
+    a forced mate is never given up, and a move into a forced loss is never accepted when
+    the best line isn't one."""
+    if best.mate is not None and best.mate > 0:
+        return candidate.move == best.move
+    if _mated(candidate) and not _mated(best):
+        return False
+    return win_prob(best) - win_prob(candidate) <= margin / 10
+
+
 @dataclass(frozen=True)
 class Choice:
     move: str

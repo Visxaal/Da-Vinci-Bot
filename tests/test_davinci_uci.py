@@ -17,6 +17,7 @@ import chess
 import numpy as np
 import pytest
 
+from style.book import Book
 from style.features import NUM_FEATURES
 from style.train import save_weights
 
@@ -65,7 +66,11 @@ class Driver:
 
     def close(self):
         if self.proc.poll() is None:
-            self.proc.kill()
+            try:
+                self.send("quit")  # lets DaVinci shut the base engine down cleanly
+                self.proc.wait(timeout=3)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                self.proc.kill()
         self.proc.wait()
 
 
@@ -96,6 +101,7 @@ def start(tmp_path, fake_log, mode="normal", engine=None, args=()):
     driver.send(f"setoption name BaseEnginePath value {engine}")
     # All-zero style weights: every candidate ties, so the engine's order decides.
     driver.send(f"setoption name ModelPath value {weights_file(tmp_path / 'zero.json')}")
+    driver.send("setoption name OwnBook value false")  # book tests turn it on with their own book
     driver.send("isready")
     driver.expect("readyok")
     return driver
@@ -255,6 +261,66 @@ def test_verify_mode_plays_checked_style_move(make, fake_log, tmp_path):
     assert "position startpos moves e2e4" in log_lines(fake_log)
     # Checks are not forwarded to the GUI: every forwarded line is about the start position.
     assert not any(line.startswith("info multipv") and " pv e7" in line for line in d.seen)
+
+
+def book_file(path, moves):
+    Book({chess.Board().epd(): moves}).save(path, {})
+    return path
+
+
+def test_book_move_played_when_within_margin(make, fake_log, tmp_path):
+    d = make()
+    d.send("setoption name OwnBook value true")
+    d.send(f"setoption name BookPath value {book_file(tmp_path / 'book.json', {'e2e4': 5, 'd2d4': 2})}")
+    d.send("setoption name BookMargin value 1000")
+    d.send("position startpos")
+    d.send("go movetime 1000")
+    assert d.expect("bestmove", timeout=5) == "bestmove e2e4"
+    assert any("book e2e4 (5 of 7 games)" in line for line in d.seen)
+    assert "position startpos moves e2e4" in log_lines(fake_log)  # the book move was checked
+
+
+def test_book_move_rejected_when_too_costly(make, tmp_path):
+    # Fake rates every reply +100 for the opponent: e2e4 looks 18% worse than a2a3 (+100).
+    d = make()
+    d.send("setoption name OwnBook value true")
+    d.send(f"setoption name BookPath value {book_file(tmp_path / 'book.json', {'e2e4': 5})}")
+    d.send("position startpos")
+    d.send("go movetime 1000")
+    assert d.expect("bestmove", timeout=5) == "bestmove a2a3"
+    assert any("book e2e4 (5 of 5 games) rejected" in line for line in d.seen)
+
+
+def test_book_move_patricia_agrees_needs_no_check(make, fake_log, tmp_path):
+    d = make()
+    d.send("setoption name OwnBook value true")
+    d.send(f"setoption name BookPath value {book_file(tmp_path / 'book.json', {'a2a3': 3})}")
+    d.send("position startpos")
+    d.send("go movetime 1000")
+    assert d.expect("bestmove", timeout=5) == "bestmove a2a3"
+    assert any("Patricia agrees" in line for line in d.seen)
+    assert "position startpos moves a2a3" not in log_lines(fake_log)
+
+
+def test_book_not_used_with_style_off(make, tmp_path):
+    d = make()
+    d.send("setoption name OwnBook value true")
+    d.send(f"setoption name BookPath value {book_file(tmp_path / 'book.json', {'e2e4': 5})}")
+    d.send("setoption name BookMargin value 1000")
+    d.send("setoption name StyleOff value true")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a3"
+
+
+def test_missing_book_is_not_fatal(make, tmp_path):
+    d = make()
+    d.send("setoption name OwnBook value true")
+    d.send(f"setoption name BookPath value {tmp_path / 'nope.json'}")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert legal(chess.STARTING_FEN, d.expect("bestmove").split()[1])
+    assert any("can't load opening book" in line for line in d.seen)
 
 
 def test_style_off_ignores_weights(make, tmp_path):
