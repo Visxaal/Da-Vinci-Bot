@@ -37,7 +37,8 @@ Inputs and failures the design implies but doesn't spell out. Each one has a tes
 
 - Claude commits tests and fixtures to branch `claude/wonderful-fermat-uz9a6l`. Caleb pulls that branch on his Mac (`git pull origin claude/wonderful-fermat-uz9a6l`), writes code on it, and pushes. For a review, push and tell Claude.
 - Run tests from the repo root: `pytest -v`. `pytest.ini` puts the repo root on the import path, so `from data.load_pgn import ...` works.
-- In each task, the "failing" run before implementing usually fails with `ImportError` or `AttributeError`. That's expected.
+- Each task has its own test file, so earlier tasks stay green while you work on later ones. The "failing" run before implementing fails with `ImportError`. That's expected.
+- python-chess logs a warning like `illegal san: 'Ke3' ...` while reading the deliberately broken fixture game. That's expected too.
 
 ## File Structure
 
@@ -47,7 +48,7 @@ Inputs and failures the design implies but doesn't spell out. Each one has a tes
 | `data/load_pgn.py` | Caleb | Event parsing, per-game normalization, file loading, CLI |
 | `style/features.py` | Caleb | Feature constants, helpers, four group functions, `features()` |
 | `tests/fixtures/sample_games.pgn` | Claude | About 12 hand-made games covering every keep and skip rule |
-| `tests/test_load_pgn.py`, `tests/test_features.py` | Claude | Tests |
+| `tests/test_parse_event.py`, `tests/test_normalize_game.py`, `tests/test_load_games.py` (Milestone 1), `tests/test_features.py` (Milestone 2) | Claude | Tests |
 
 ---
 
@@ -84,7 +85,7 @@ Expected: `no tests ran`, with exit code 5. That counts as success here.
 
 ### Task 1: Event parsing
 
-**Files:** Create `data/load_pgn.py`. Tests: `tests/test_load_pgn.py`.
+**Files:** Create `data/load_pgn.py`. Tests: `tests/test_parse_event.py`.
 
 **Interfaces:** Produces `parse_event(event: str) -> tuple[bool, str] | None`. It returns `(rated, time_class)` with `time_class` in `{"bullet", "blitz", "rapid", "daily"}`, or `None` for anything else.
 
@@ -99,14 +100,14 @@ assert parse_event("Live Chess") is None
 assert parse_event("") is None
 ```
 
-- [ ] **Step 2:** `pytest tests/test_load_pgn.py -v`. Expected: FAIL (ImportError).
+- [ ] **Step 2:** `pytest tests/test_parse_event.py -v`. Expected: FAIL (ImportError).
 - [ ] **Step 3 (Caleb):** Implement `parse_event`.
 - [ ] **Step 4:** Run again. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat: parse Event header`.
 
 ### Task 2: Normalize one game
 
-**Files:** Modify `data/load_pgn.py`. Tests: `tests/test_load_pgn.py`. Claude builds each test game in code with `chess.pgn.read_game(io.StringIO(...))`.
+**Files:** Modify `data/load_pgn.py`. Tests: `tests/test_normalize_game.py`. Claude builds each test game in code with `chess.pgn.read_game(io.StringIO(...))`.
 
 **Interfaces:**
 - `MY_NAMES = {"themetandmodern", "vou6"}`
@@ -135,14 +136,14 @@ assert parse_event("") is None
   - `test_skip_unfinished`: `Result "*"` raises `no_result`.
   - `test_include_bullet`: `Rated Bullet Game` with `include_bullet=True` returns a record with `time_class == "bullet"`.
   - `test_zero_move_game_kept`: a game with no moves returns a record with `san_moves == []`.
-- [ ] **Step 2:** Run. Expected: FAIL.
+- [ ] **Step 2:** `pytest tests/test_normalize_game.py -v`. Expected: FAIL (ImportError).
 - [ ] **Step 3 (Caleb):** Implement `SkipGame`, `MY_NAMES`, `normalize_game`.
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat: normalize a single game`.
 
 ### Task 3: Load a file and the command line
 
-**Files:** Modify `data/load_pgn.py`. Create `tests/fixtures/sample_games.pgn` (Claude). Tests: `tests/test_load_pgn.py`.
+**Files:** Modify `data/load_pgn.py`. Create `tests/fixtures/sample_games.pgn` (Claude). Tests: `tests/test_load_games.py`.
 
 **Interfaces:**
 - `load_games(path: str | Path, include_bullet: bool = False) -> tuple[list[dict], collections.Counter]`. It returns kept records in file order and a counter of skip reasons.
@@ -153,7 +154,7 @@ assert parse_event("") is None
   - `test_load_skips_broken_game`: the game after the broken one in the file is still loaded.
   - `test_load_preserves_order`: the records' `link` values come out in file order.
   - `test_main_writes_jsonl(tmp_path)`: running `main([fixture, "--out", tmp_path/"g.jsonl"])` returns 0, the file has 5 lines, and each line parses with `json.loads` into a dict with exactly the 8 record keys.
-- [ ] **Step 2:** Run. Expected: FAIL.
+- [ ] **Step 2:** `pytest tests/test_load_games.py -v`. Expected: FAIL (ImportError).
 - [ ] **Step 3 (Caleb):** Implement `load_games` and `main` with `argparse`, plus an `if __name__ == "__main__": raise SystemExit(main())` guard.
 - [ ] **Step 4:** Run the full suite. Expected: PASS.
 - [ ] **Step 5 (Caleb): Acceptance on the real export.**
