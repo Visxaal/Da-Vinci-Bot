@@ -28,9 +28,9 @@ PATRICIA = REPO / "engines" / "patricia"
 class Driver:
     """Talks UCI to davinci.py over pipes, like a chess GUI."""
 
-    def __init__(self, cwd, env):
+    def __init__(self, cwd, env, args=()):
         self.proc = subprocess.Popen(
-            [sys.executable, str(REPO / "davinci.py")],
+            [sys.executable, str(REPO / "davinci.py"), *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=cwd, env=env,
         )
         self.lines = queue.Queue()
@@ -83,14 +83,14 @@ def weights_file(path, **values):
     return path
 
 
-def start(tmp_path, fake_log, mode="normal", engine=None):
+def start(tmp_path, fake_log, mode="normal", engine=None, args=()):
     if engine is None:
         engine = tmp_path / "fake_engine"
         engine.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
         engine.chmod(engine.stat().st_mode | stat.S_IEXEC)
     env = dict(os.environ, FAKE_LOG=str(fake_log), FAKE_MODE=mode)
     # cwd is a temp dir, so relative default paths must resolve against the repo, not the cwd.
-    driver = Driver(cwd=tmp_path, env=env)
+    driver = Driver(cwd=tmp_path, env=env, args=args)
     driver.send("uci")
     driver.expect("uciok")
     driver.send(f"setoption name BaseEnginePath value {engine}")
@@ -145,15 +145,19 @@ def test_uci_handshake(tmp_path):
         for name in ("BaseEnginePath", "ModelPath", "Candidates", "StyleMargin", "StyleOff", "Hash", "Threads",
                      "MoveOverhead"):
             assert f"option name {name} type" in options
-        assert "option name Candidates type spin default 5 min 1 max 8" in options
-        assert "option name StyleMargin type spin default 15 min 0 max 100" in options
+        assert "option name Candidates type spin default 5 min 1 max 16" in options
+        assert "option name StyleMargin type spin default 15 min 0 max 1000" in options
+        assert "option name StyleTemperature type spin default 0 min 0 max 300" in options
         assert "option name StyleOff type check default false" in options
+        assert "option name SearchMode type combo default verify var verify var multipv" in options
+        assert "option name StyleChecks type spin default 2 min 0 max 8" in options
     finally:
         d.close()
 
 
 def test_go_clock_plays_legal_move_and_forwards_info(make, fake_log):
     d = make()
+    d.send("setoption name SearchMode value multipv")
     d.send("position startpos moves e2e4")
     d.send("go wtime 60000 btime 60000")
     best = d.expect("bestmove").split()[1]
@@ -205,6 +209,7 @@ def test_style_choice_overrides_engine(make, tmp_path):
     # Fake's lines from the start: a2a3 cp 100, a2a4 cp 90, b1a3 cp 80, ... With the default
     # 1.5% margin only a2a3 and a2a4 survive. These weights like "rank +2", so a2a4 wins.
     d = make()
+    d.send("setoption name SearchMode value multipv")
     d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f805=3.0)}")
     d.send("position startpos")
     d.send("go movetime 300")
@@ -215,6 +220,7 @@ def test_style_choice_overrides_engine(make, tmp_path):
 def test_style_margin_limits_choice(make, tmp_path):
     # b1c3 (cp 70, about 2.7% worse than a2a3) is liked, but outside a 1.5% margin.
     d = make()
+    d.send("setoption name SearchMode value multipv")
     d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f466=5.0)}")  # N to c3: 384 + 1*64 + 18
     d.send("position startpos")
     d.send("go movetime 300")
@@ -223,6 +229,32 @@ def test_style_margin_limits_choice(make, tmp_path):
     d.send("position startpos")
     d.send("go movetime 300")
     assert d.expect("bestmove") == "bestmove b1c3"
+
+
+def test_verify_mode_searches_main_line_then_checks(make, fake_log):
+    # Default DaVinci: one line for 70% of the budget, then the two style favourites
+    # (zero weights: the first two legal moves other than Patricia's) share the rest.
+    d = make()
+    d.send("position startpos")
+    d.send("go movetime 1000")  # budget 900: main 630, checks 135 each
+    assert d.expect("bestmove", timeout=5) == "bestmove a2a3"  # checks score -100: far worse
+    sent = log_lines(fake_log)
+    assert "go movetime 630" in sent
+    assert sent.count("go movetime 135") == 2
+    assert sum(line.startswith("position startpos moves ") for line in sent) == 2
+    assert "setoption name MultiPV value 5" not in sent
+
+
+def test_verify_mode_plays_checked_style_move(make, fake_log, tmp_path):
+    d = make()
+    d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f412=5.0)}")  # P to e4
+    d.send("setoption name StyleMargin value 1000")  # accept any checked move
+    d.send("position startpos")
+    d.send("go movetime 1000")
+    assert d.expect("bestmove", timeout=5) == "bestmove e2e4"
+    assert "position startpos moves e2e4" in log_lines(fake_log)
+    # Checks are not forwarded to the GUI: every forwarded line is about the start position.
+    assert not any(line.startswith("info multipv") and " pv e7" in line for line in d.seen)
 
 
 def test_style_off_ignores_weights(make, tmp_path):
@@ -241,6 +273,34 @@ def test_missing_weights_falls_back_to_engine(make, tmp_path):
     d.send("go movetime 300")
     assert d.expect("bestmove") == "bestmove a2a3"
     assert any("can't load style weights" in line for line in d.seen)
+
+
+def test_little_davinci_identity(tmp_path):
+    d = Driver(cwd=tmp_path, env=dict(os.environ), args=["--little"])
+    try:
+        d.send("uci")
+        assert d.expect("id name") == "id name Little DaVinci"
+        d.expect("uciok")
+        options = " ".join(line for line in d.seen if line.startswith("option"))
+        assert "option name Candidates type spin default 8 min 1 max 16" in options
+        assert "option name StyleMargin type spin default 100 min 0 max 1000" in options
+        assert "option name StyleTemperature type spin default 100 min 0 max 300" in options
+        assert "option name SearchMode type combo default multipv var verify var multipv" in options
+    finally:
+        d.close()
+
+
+def test_little_davinci_samples_varied_moves(make, fake_log):
+    # Fake's 8 lines from the start span 100..30 cp (within 10% win probability), and the
+    # zero weights make them equally likely, so 12 searches should not all pick one move.
+    d = make(args=["--little"])
+    picks = set()
+    for _ in range(12):
+        d.send("position startpos")
+        d.send("go movetime 100")
+        picks.add(d.expect("bestmove").split()[1])
+    assert len(picks) > 1
+    assert "setoption name MultiPV value 8" in log_lines(fake_log)
 
 
 def test_single_legal_move_is_instant(make, fake_log):
@@ -355,6 +415,6 @@ def test_real_patricia_default_path(tmp_path):
             d.send("position startpos" + moves)
             d.send("go wtime 10000 btime 10000 winc 100 binc 100")
             assert legal(board, d.expect("bestmove").split()[1])
-        assert any(line.startswith("info multipv 3") for line in d.seen)
+        assert any(line.startswith("info multipv 1") for line in d.seen)
     finally:
         d.close()

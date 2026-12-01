@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher for chess GUIs: Little DaVinci, which plays like me, mistakes included.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+exec "$DIR/davinci" --little "$@"

@@ -69,6 +69,13 @@ def parse_position(command: str) -> chess.Board:
     return board
 
 
+def append_move(position_cmd: str, uci: str) -> str:
+    """`position ...` command for the position after one more move."""
+    if "moves" in position_cmd.split():
+        return f"{position_cmd} {uci}"
+    return f"{position_cmd} moves {uci}"
+
+
 _SETOPTION_RE = re.compile(r"setoption\s+name\s+(.+?)(?:\s+value\s+(.*))?\s*$", re.IGNORECASE)
 
 

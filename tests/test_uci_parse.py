@@ -4,7 +4,7 @@ import chess
 import pytest
 
 from wrapper.timeman import search_time_ms
-from wrapper.uci_parse import Candidate, GoParams, parse_go, parse_info, parse_position, parse_setoption
+from wrapper.uci_parse import Candidate, GoParams, append_move, parse_go, parse_info, parse_position, parse_setoption
 
 
 # --- go -------------------------------------------------------------------
@@ -120,3 +120,10 @@ def test_search_time_ms(go, color, expected):
 @pytest.mark.parametrize("go", [GoParams(infinite=True), GoParams(depth=10), GoParams(nodes=1000), GoParams()])
 def test_search_time_none_without_clock(go):
     assert search_time_ms(go, chess.WHITE, overhead_ms=100) is None
+
+
+def test_append_move():
+    assert append_move("position startpos", "e2e4") == "position startpos moves e2e4"
+    assert append_move("position startpos moves e2e4", "e7e5") == "position startpos moves e2e4 e7e5"
+    fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"
+    assert append_move(f"position fen {fen}", "e2e4") == f"position fen {fen} moves e2e4"

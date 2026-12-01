@@ -2,10 +2,15 @@
 
 Among the base engine's MultiPV candidates, keep the ones whose win probability is
 within `margin` tenths of a percent of the best line, then play the one the style
-model scores highest. Ties go to the engine's order.
+model scores highest (ties go to the engine's order).
+
+With a temperature above 0 (Little DaVinci), sample instead: each survivor is played
+with probability proportional to exp(style score / temperature). At temperature 1 that's
+exactly the style model's own P(move), restricted to the survivors.
 """
 
 import math
+import random
 from dataclasses import dataclass
 
 import chess
@@ -34,15 +39,32 @@ class Choice:
     engine_move: str  # the best legal candidate (the engine's preference)
     survivors: list[str]  # candidates inside the margin, in engine order
     reason: str
+    probabilities: list[float] | None = None  # sampling probability of each survivor (temperature > 0)
 
     @property
     def overridden(self) -> bool:
         return self.move != self.engine_move
 
 
-def choose_move(board: chess.Board, candidates: list[Candidate], weights: np.ndarray, margin: int) -> Choice | None:
+def survivor_probabilities(scores: list[float], temperature: float) -> list[float]:
+    """Softmax of style scores at the given temperature (> 0)."""
+    top = max(scores)
+    exps = [math.exp((s - top) / temperature) for s in scores]
+    total = sum(exps)
+    return [e / total for e in exps]
+
+
+def choose_move(
+    board: chess.Board,
+    candidates: list[Candidate],
+    weights: np.ndarray,
+    margin: int,
+    temperature: float = 0.0,
+    rng: random.Random | None = None,
+) -> Choice | None:
     """Pick a move from `candidates` (in engine order). `margin` is in tenths of a percent of
-    win probability (15 = 1.5%). Returns None if no candidate is a legal move."""
+    win probability (15 = 1.5%). `temperature` 0 plays the style favourite; above 0 it samples.
+    Returns None if no candidate is a legal move."""
     usable: list[Candidate] = []
     seen = set()
     for cand in candidates:
@@ -67,13 +89,43 @@ def choose_move(board: chess.Board, candidates: list[Candidate], weights: np.nda
     ]
     moves = [chess.Move.from_uci(cand.move) for cand in survivors]
     scores = score_moves(weights, board, moves)
-    pick = max(range(len(survivors)), key=lambda i: (scores[i], -i))  # ties: engine order
-
-    detail = ", ".join(
-        f"{cand.move} wp {win_prob(cand):.1f} style {score:+.2f}" for cand, score in zip(survivors, scores)
-    )
-    if pick == 0:
-        reason = f"style agrees with engine among {len(survivors)}: {detail}"
+    probabilities = None
+    if temperature > 0:
+        probabilities = survivor_probabilities(scores, temperature)
+        pick = (rng or random).choices(range(len(survivors)), weights=probabilities)[0]
+        detail = ", ".join(
+            f"{cand.move} wp {win_prob(cand):.1f} p {p:.2f}" for cand, p in zip(survivors, probabilities)
+        )
+        reason = f"sampled {survivors[pick].move} (engine {best.move}) among {len(survivors)}: {detail}"
     else:
-        reason = f"style prefers {survivors[pick].move} over {best.move}: {detail}"
-    return Choice(survivors[pick].move, best.move, [cand.move for cand in survivors], reason)
+        pick = max(range(len(survivors)), key=lambda i: (scores[i], -i))  # ties: engine order
+        detail = ", ".join(
+            f"{cand.move} wp {win_prob(cand):.1f} style {score:+.2f}" for cand, score in zip(survivors, scores)
+        )
+        if pick == 0:
+            reason = f"style agrees with engine among {len(survivors)}: {detail}"
+        else:
+            reason = f"style prefers {survivors[pick].move} over {best.move}: {detail}"
+    return Choice(survivors[pick].move, best.move, [cand.move for cand in survivors], reason, probabilities)
+
+
+def from_reply(move: str, reply: Candidate) -> Candidate:
+    """Turn the opponent's best line in the position after `move` into a candidate for `move`,
+    from my point of view. Their mate in k is my mate in -k, and vice versa."""
+    return Candidate(
+        multipv=0,
+        depth=reply.depth,
+        move=move,
+        cp=None if reply.cp is None else -reply.cp,
+        mate=None if reply.mate is None else -reply.mate,
+    )
+
+
+def style_checks(board: chess.Board, weights: np.ndarray, exclude: str | None, count: int) -> list[str]:
+    """The `count` legal moves the style model likes most, other than `exclude` (in UCI)."""
+    moves = [m for m in board.legal_moves if m.uci() != exclude]
+    if not moves or count <= 0:
+        return []
+    scores = score_moves(weights, board, moves)
+    ranked = sorted(range(len(moves)), key=lambda i: -scores[i])
+    return [moves[i].uci() for i in ranked[:count]]

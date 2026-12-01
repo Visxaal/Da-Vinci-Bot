@@ -3,7 +3,10 @@
 On positions from my held-out test games, how often does each pick match the move I
 actually played?
     patricia   Patricia's best move (MultiPV 1)
-    davinci    DaVinci's style choice among Patricia's top K (one result per margin)
+    davinci    DaVinci's style choice (one result per margin), in either search mode:
+               multipv  among Patricia's top K lines from one search
+               verify   Patricia's line 1 from a 70% search, plus the top `checks` style
+                        favourites checked by short searches of the position after each
     model      the style model alone, over all legal moves (no engine)
 
 Usage:
@@ -30,7 +33,9 @@ from style.features import game_phase
 from style.model import load_weights, score_moves
 from wrapper.base_engine import BaseEngine
 from wrapper.engine import BASE_MOVE_OVERHEAD_MS, FULL_STRENGTH
-from wrapper.select import choose_move
+from wrapper.engine import MAIN_SEARCH_SHARE
+from wrapper.select import choose_move, from_reply, style_checks
+from wrapper.uci_parse import Candidate, append_move
 
 PHASES = ("opening", "middlegame", "endgame")
 
@@ -58,11 +63,37 @@ def _search(fen: str, multipv: int, movetime: int):
     return _engine.search(f"position fen {fen}", f"go movetime {movetime}", movetime)
 
 
+def _verify_candidates(board: chess.Board, fen: str, movetime: int, checks: int):
+    """Emulates DaVinci's verify mode (wrapper/engine.py DaVinci.verify)."""
+    main_ms = int(movetime * MAIN_SEARCH_SHARE)
+    main = _search(fen, 1, main_ms)
+    candidates = main.ranked()[:1]
+    moves = style_checks(board, _weights, exclude=main.bestmove, count=checks)
+    each_ms = max(10, (movetime - main_ms) // max(1, len(moves)))
+    for uci in moves:
+        after = board.copy(stack=False)
+        after.push_uci(uci)
+        if after.is_checkmate():
+            candidates.append(Candidate(0, 0, uci, None, 1))
+            continue
+        if after.is_game_over():
+            candidates.append(Candidate(0, 0, uci, 0, None))
+            continue
+        # Same process, no ucinewgame: the checks reuse the main search's hash, as in the engine.
+        reply = _engine.search(append_move(f"position fen {fen}", uci), f"go movetime {each_ms}", each_ms)
+        if reply.ranked():
+            candidates.append(from_reply(uci, reply.ranked()[0]))
+    return candidates
+
+
 def _evaluate(task):
-    fen, played, phase, movetime, k, margins = task
+    fen, played, phase, movetime, k, margins, mode, checks = task
     board = chess.Board(fen)
     single = _search(fen, 1, movetime)
-    multi = _search(fen, k, movetime)
+    if mode == "verify":
+        candidates = _verify_candidates(board, fen, movetime, checks)
+    else:
+        candidates = _search(fen, k, movetime).ranked()
 
     legal = list(board.legal_moves)
     model_scores = score_moves(_weights, board, legal)
@@ -70,7 +101,7 @@ def _evaluate(task):
 
     davinci = {}
     for margin in margins:
-        choice = choose_move(board, multi.ranked(), _weights, margin)
+        choice = choose_move(board, candidates, _weights, margin)
         davinci[margin] = choice.move if choice else single.bestmove
     return {
         "phase": phase,
@@ -78,8 +109,8 @@ def _evaluate(task):
         "patricia": single.bestmove,
         "model": model_pick,
         "davinci": davinci,
-        "survivors": {m: len(choose_move(board, multi.ranked(), _weights, m).survivors)
-                      for m in margins if choose_move(board, multi.ranked(), _weights, m)},
+        "survivors": {m: len(choose_move(board, candidates, _weights, m).survivors)
+                      for m in margins if choose_move(board, candidates, _weights, m)},
     }
 
 
@@ -115,7 +146,9 @@ def main(argv=None) -> int:
     parser.add_argument("--weights", default="style/weights.json")
     parser.add_argument("--positions", type=int, default=1000)
     parser.add_argument("--movetime", type=int, default=100, help="ms per search")
-    parser.add_argument("--candidates", type=int, default=5)
+    parser.add_argument("--mode", choices=("verify", "multipv"), default="verify")
+    parser.add_argument("--candidates", type=int, default=5, help="multipv mode: lines")
+    parser.add_argument("--checks", type=int, default=2, help="verify mode: style favourites checked")
     parser.add_argument("--margins", default="0,5,10,15,25,50,100", help="StyleMargin values to evaluate")
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
@@ -124,9 +157,11 @@ def main(argv=None) -> int:
 
     margins = [int(m) for m in args.margins.split(",")]
     positions = sample_positions(args.games, args.positions, args.seed)
-    tasks = [(fen, played, phase, args.movetime, args.candidates, margins) for fen, played, phase in positions]
-    print(f"{len(tasks)} positions from held-out games, {args.movetime} ms per search, "
-          f"K={args.candidates}, {args.workers} workers")
+    tasks = [(fen, played, phase, args.movetime, args.candidates, margins, args.mode, args.checks)
+             for fen, played, phase in positions]
+    detail = f"K={args.candidates}" if args.mode == "multipv" else f"{args.checks} checks"
+    print(f"{len(tasks)} positions from held-out games, {args.movetime} ms per move, "
+          f"{args.mode} mode ({detail}), {args.workers} workers")
 
     start = time.time()
     with ProcessPoolExecutor(args.workers, initializer=_init_worker,

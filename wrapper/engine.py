@@ -1,16 +1,22 @@
 """DaVinci: the UCI engine a GUI or lichess-bot talks to (DESIGN.md section 6).
 
-DaVinci asks Patricia for its top `Candidates` moves, drops those more than `StyleMargin`
-worse in win probability than the best, and plays the one the style model likes most
-(wrapper/select.py). With StyleOff it plays Patricia's own move.
+Two search modes (DESIGN.md section 6 and 13):
+  verify   (DaVinci) Patricia searches one line for most of the time. The style model's
+           favourite moves are then checked with short searches of the position after
+           each, so the main search keeps nearly its full depth.
+  multipv  (Little DaVinci) Patricia reports its top `Candidates` lines in one search.
+Either way, candidates more than `StyleMargin` worse in win probability than the best are
+dropped, and the style model picks among the rest (wrapper/select.py). StyleOff plays
+Patricia's own move.
 
 Threads: the main thread reads commands from stdin. Each `go` runs in a search thread,
 so `stop`, `isready` and `quit` are handled while the base engine is thinking.
 """
 
+import random
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import chess
@@ -18,30 +24,34 @@ import numpy as np
 
 from style.model import WeightsError, load_weights
 from wrapper.base_engine import BaseEngine, BaseEngineError, SearchResult
-from wrapper.select import choose_move
-from wrapper.timeman import search_time_ms
-from wrapper.uci_parse import Candidate, parse_go, parse_position, parse_setoption
+from wrapper.select import choose_move, from_reply, style_checks
+from wrapper.timeman import PANIC_SEARCH_MS, search_time_ms
+from wrapper.uci_parse import Candidate, append_move, parse_go, parse_position, parse_setoption
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FULL_STRENGTH = 21  # Patricia's Skill_Level; lower values switch it to "human" mode
 # Patricia subtracts its own Move_Overhead (default 50 ms) from every movetime. DaVinci's
 # MoveOverhead already covers the delay, so keep Patricia's small.
 BASE_MOVE_OVERHEAD_MS = 10
+MAIN_SEARCH_SHARE = 0.7  # verify mode: share of the budget for Patricia's main search
 
 
 @dataclass
 class Option:
     name: str
-    kind: str  # spin | check | string
+    kind: str  # spin | check | string | combo
     default: object
     min: int | None = None
     max: int | None = None
+    choices: tuple[str, ...] = ()
 
     def uci_line(self) -> str:
         default = str(self.default).lower() if self.kind == "check" else self.default
         line = f"option name {self.name} type {self.kind} default {default}"
         if self.kind == "spin":
             line += f" min {self.min} max {self.max}"
+        if self.kind == "combo":
+            line += "".join(f" var {choice}" for choice in self.choices)
         return line
 
     def parse(self, value: str | None):
@@ -52,20 +62,37 @@ class Option:
             return value.lower() == "true"
         if self.kind == "spin":
             return max(self.min, min(self.max, int(value)))
+        if self.kind == "combo":
+            for choice in self.choices:
+                if value is not None and value.lower() == choice.lower():
+                    return choice
+            raise ValueError(f"{self.name} must be one of {', '.join(self.choices)}")
         return "" if value is None else value
 
 
 OPTIONS = [
     Option("BaseEnginePath", "string", "./engines/patricia"),
     Option("ModelPath", "string", "./style/weights.json"),
-    Option("Candidates", "spin", 5, 1, 8),
-    Option("StyleMargin", "spin", 15, 0, 100),
+    Option("Candidates", "spin", 5, 1, 16),
+    Option("StyleMargin", "spin", 15, 0, 1000),  # tenths of a percent of win probability
+    Option("StyleTemperature", "spin", 0, 0, 300),  # hundredths; 0 = always the style favourite
     Option("StyleOff", "check", False),
+    Option("SearchMode", "combo", "verify", choices=("verify", "multipv")),
+    Option("StyleChecks", "spin", 2, 0, 8),  # verify mode: style favourites to check
     Option("MoveOverhead", "spin", 100, 0, 5000),
     Option("Hash", "spin", 32, 1, 131072),  # forwarded to the base engine
     Option("Threads", "spin", 1, 1, 1024),  # forwarded to the base engine
 ]
 FORWARDED = ("Hash", "Threads")
+
+# Engine identities. Little DaVinci samples your moves from a much wider set, mistakes included.
+PROFILES = {
+    "davinci": {"name": "DaVinci", "defaults": {}},
+    "little": {
+        "name": "Little DaVinci",
+        "defaults": {"Candidates": 8, "StyleMargin": 100, "StyleTemperature": 100, "SearchMode": "multipv"},
+    },
+}
 
 
 def resolve_path(value: str) -> Path:
@@ -82,11 +109,16 @@ def describe(candidates: list[Candidate]) -> str:
 
 
 class DaVinci:
-    def __init__(self, out=sys.stdout):
+    def __init__(self, out=sys.stdout, profile: str = "davinci"):
         self.out = out
         self.out_lock = threading.Lock()
-        self.options = {opt.name: opt for opt in OPTIONS}
-        self.values = {opt.name: opt.default for opt in OPTIONS}
+        self.name = PROFILES[profile]["name"]
+        overrides = PROFILES[profile]["defaults"]
+        self.option_list = [replace(opt, default=overrides.get(opt.name, opt.default)) for opt in OPTIONS]
+        self.options = {opt.name: opt for opt in self.option_list}
+        self.values = {opt.name: opt.default for opt in self.option_list}
+        self.rng = random.Random()
+        self.stop_requested = False
         self.board = chess.Board()
         self.position_cmd = "position startpos"
         self.base: BaseEngine | None = None
@@ -162,9 +194,9 @@ class DaVinci:
         cmd = line.split()[0]
 
         if cmd == "uci":
-            self.send("id name DaVinci")
+            self.send(f"id name {self.name}")
             self.send("id author Caleb")
-            for opt in OPTIONS:
+            for opt in self.option_list:
                 self.send(opt.uci_line())
             self.send("uciok")
         elif cmd == "isready":
@@ -195,12 +227,15 @@ class DaVinci:
                 self.note(f"error: bad position command ({e}); keeping the previous position")
         elif cmd == "go":
             self.wait_for_search()
+            self.stop_requested = False
             self.search_thread = threading.Thread(target=self.search, args=(line,), daemon=True)
             self.search_thread.start()
         elif cmd == "stop":
+            self.stop_requested = True
             if self.searching() and self.base is not None:
                 self.base.stop()
         elif cmd == "quit":
+            self.stop_requested = True
             if self.searching() and self.base is not None:
                 self.base.stop()
             if self.search_thread is not None:
@@ -215,7 +250,7 @@ class DaVinci:
             self.note(f"error: can't parse {line!r}")
             return
         name, value = parsed
-        option = next((opt for opt in OPTIONS if opt.name.lower() == name.lower()), None)
+        option = next((opt for opt in self.option_list if opt.name.lower() == name.lower()), None)
         if option is None:
             self.note(f"unknown option {name!r} ignored")
             return
@@ -256,27 +291,68 @@ class DaVinci:
             go_cmd = "go infinite"
 
         result: SearchResult | None = None
+        checked: list[Candidate] = []
+        style_on = not self.values["StyleOff"]
+        verify = (style_on and self.values["SearchMode"] == "verify" and budget_ms is not None
+                  and self.values["StyleChecks"] > 0 and self.ensure_weights() is not None)
         try:
             base = self.ensure_base()
-            base.set_multipv(1 if self.values["StyleOff"] else self.values["Candidates"])
-            result = base.search(self.position_cmd, go_cmd, budget_ms)
+            if verify:
+                main_ms = max(PANIC_SEARCH_MS, int(budget_ms * MAIN_SEARCH_SHARE))
+                base.set_multipv(1)
+                result = base.search(self.position_cmd, f"go movetime {main_ms}", main_ms)
+                checked = self.verify(base, board, result, budget_ms - main_ms)
+            else:
+                base.set_multipv(self.values["Candidates"] if style_on else 1)
+                result = base.search(self.position_cmd, go_cmd, budget_ms)
         except BaseEngineError as e:
             self.note(f"error: {e}; falling back")
             self.close_base()
 
-        move, reason = self.choose(board, result)
+        move, reason = self.choose(board, result, checked)
         patricia = result.bestmove if result else "none"
         self.note(f"patricia {patricia} | played {move} | {reason}")
         self.send(f"bestmove {move}")
 
-    def choose(self, board: chess.Board, result: SearchResult | None) -> tuple[str, str]:
+    def verify(self, base: BaseEngine, board: chess.Board, result: SearchResult, remaining_ms: int) -> list[Candidate]:
+        """Check the style model's favourite moves (other than Patricia's) with a short search
+        of the position after each. Returns them as candidates from my point of view."""
+        if self.stop_requested or result.bestmove is None:
+            return []
+        moves = style_checks(board, self.weights, exclude=result.bestmove, count=self.values["StyleChecks"])
+        if not moves:
+            return []
+        each_ms = max(PANIC_SEARCH_MS, remaining_ms // len(moves))
+        checked = []
+        for uci in moves:
+            if self.stop_requested:
+                break
+            after = board.copy(stack=False)
+            after.push_uci(uci)
+            if after.is_checkmate():
+                checked.append(Candidate(0, 0, uci, None, 1))
+                continue
+            if after.is_game_over(claim_draw=False):
+                checked.append(Candidate(0, 0, uci, 0, None))
+                continue
+            reply = base.search(append_move(self.position_cmd, uci), f"go movetime {each_ms}", each_ms,
+                                forward_info=False)
+            ranked = reply.ranked()
+            if ranked:
+                checked.append(from_reply(uci, ranked[0]))
+        return checked
+
+    def choose(self, board: chess.Board, result: SearchResult | None,
+               checked: list[Candidate] | None = None) -> tuple[str, str]:
         """The style choice among Patricia's candidates. With StyleOff (or no weights), play
         Patricia's move. If that's missing or illegal, fall back to its best legal MultiPV line,
         and failing that to any legal move."""
         if result is not None and not self.values["StyleOff"]:
             weights = self.ensure_weights()
             if weights is not None:
-                choice = choose_move(board, result.ranked(), weights, self.values["StyleMargin"])
+                candidates = result.ranked()[:1] + checked if checked else result.ranked()
+                choice = choose_move(board, candidates, weights, self.values["StyleMargin"],
+                                     self.values["StyleTemperature"] / 100, self.rng)
                 if choice is not None:
                     return choice.move, choice.reason
 
@@ -295,8 +371,9 @@ class DaVinci:
         return next(iter(board.legal_moves)).uci(), "fallback: no usable base engine result"
 
 
-def main() -> int:
-    engine = DaVinci()
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    engine = DaVinci(profile="little" if "--little" in argv else "davinci")
     while True:
         line = sys.stdin.readline()
         if not line:  # stdin closed: treat as quit

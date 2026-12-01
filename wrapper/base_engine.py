@@ -113,9 +113,9 @@ class BaseEngine:
             self.set_option("MultiPV", k)
             self.multipv = k
 
-    def search(self, position_cmd: str, go_cmd: str, budget_ms: int | None) -> SearchResult:
+    def search(self, position_cmd: str, go_cmd: str, budget_ms: int | None, forward_info: bool = True) -> SearchResult:
         """Run one search and return Patricia's bestmove and its MultiPV lines.
-        Every info line is passed to on_info as it arrives. With a budget, a search that
+        Every info line is passed to on_info as it arrives (unless forward_info is False). With a budget, a search that
         runs long gets a stop; one that still doesn't answer raises BaseEngineError."""
         self.send(position_cmd)
         self.send(go_cmd)
@@ -136,7 +136,8 @@ class BaseEngine:
                 continue
 
             if line.startswith("info"):
-                self.on_info(line)
+                if forward_info:
+                    self.on_info(line)
                 candidate = parse_info(line)
                 if candidate is not None:
                     result.candidates[candidate.multipv] = candidate
