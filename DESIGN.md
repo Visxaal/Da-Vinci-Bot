@@ -284,6 +284,10 @@ Gaps found while reviewing this document. Each was settled as below so tests can
 8. **Validation split for early stopping.** Games are split by game number: `n % 10 == 9` is test, `n % 10 == 8` is validation, the rest is train. Early stopping watches the validation games, so the test games stay untouched until the final report.
 9. **Full-batch training.** With about 45k training positions, each Adam step uses the whole training set (about 0.15 s per step). So "epochs" became steps: up to 500 steps, stopping after 20 without validation improvement. The first real run stopped at step 383 after 67 s.
 
+10. **Wrapper layout.** `davinci.py` is a thin entry point. The code lives in `wrapper/`: `uci_parse.py` (go, position, setoption and info parsing), `timeman.py` (the time budget), `base_engine.py` (the Patricia subprocess) and `engine.py` (the UCI server). Chess GUIs load the `davinci` launcher, which runs `davinci.py` with `.venv/bin/python`.
+11. **`MoveOverhead` option** (spin 0 to 5000, default 100 ms) is the safety overhead from section 6 step 2. Time budget: `min(remaining / min(movestogo, 30) + 0.8 * increment, remaining / 2) - MoveOverhead`, with a floor of 50 ms, or 10 ms once under 2 s on the clock. Patricia is then sent `go movetime <budget>`. `go infinite`, `go depth` and `go nodes` are passed through.
+12. **Failure handling.** If Patricia's `bestmove` is missing or illegal, DaVinci plays its best legal MultiPV line, and failing that any legal move. A search that overruns its budget by 1 s gets `stop`. If there's still no answer 1 s later, Patricia is killed and restarted on the next search. The same happens if it crashes or can't be started.
+
 ## 14. Results log
 
 **2026-12-01, model m1, feature version f1.** 1,601 rated blitz and rapid games. Train 1,281 games (44,671 positions), validation 160 (5,472), test 160 (5,668).

@@ -1,0 +1,291 @@
+"""Milestone 5: davinci.py end to end, as a GUI would drive it.
+
+Most tests use tests/fake_engine.py as the base engine. The last ones use the real
+Patricia build and are skipped if engines/patricia doesn't exist.
+"""
+
+import os
+import queue
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import chess
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+FAKE = REPO / "tests" / "fake_engine.py"
+PATRICIA = REPO / "engines" / "patricia"
+
+
+class Driver:
+    """Talks UCI to davinci.py over pipes, like a chess GUI."""
+
+    def __init__(self, cwd, env):
+        self.proc = subprocess.Popen(
+            [sys.executable, str(REPO / "davinci.py")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=cwd, env=env,
+        )
+        self.lines = queue.Queue()
+        self.seen = []
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.lines.put(line.rstrip("\n"))
+        self.lines.put(None)
+
+    def send(self, line):
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def expect(self, prefix, timeout=10.0):
+        """Return the first new line starting with prefix; fail on timeout or exit."""
+        deadline = time.time() + timeout
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise AssertionError(f"timed out waiting for {prefix!r}; saw {self.seen[-10:]}")
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if line is None:
+                raise AssertionError(f"davinci exited while waiting for {prefix!r}; saw {self.seen[-10:]}")
+            self.seen.append(line)
+            if line.startswith(prefix):
+                return line
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+
+
+@pytest.fixture
+def fake_log(tmp_path):
+    return tmp_path / "fake.log"
+
+
+def start(tmp_path, fake_log, mode="normal", engine=None):
+    if engine is None:
+        engine = tmp_path / "fake_engine"
+        engine.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+        engine.chmod(engine.stat().st_mode | stat.S_IEXEC)
+    env = dict(os.environ, FAKE_LOG=str(fake_log), FAKE_MODE=mode)
+    # cwd is a temp dir, so relative default paths must resolve against the repo, not the cwd.
+    driver = Driver(cwd=tmp_path, env=env)
+    driver.send("uci")
+    driver.expect("uciok")
+    driver.send(f"setoption name BaseEnginePath value {engine}")
+    driver.send("isready")
+    driver.expect("readyok")
+    return driver
+
+
+@pytest.fixture
+def make(tmp_path, fake_log):
+    drivers = []
+
+    def _make(**kwargs):
+        d = start(tmp_path, fake_log, **kwargs)
+        drivers.append(d)
+        return d
+
+    yield _make
+    for d in drivers:
+        d.close()
+
+
+def legal(fen_or_board, uci):
+    board = fen_or_board if isinstance(fen_or_board, chess.Board) else chess.Board(fen_or_board)
+    return chess.Move.from_uci(uci) in board.legal_moves
+
+
+def log_lines(fake_log):
+    return fake_log.read_text().splitlines() if fake_log.exists() else []
+
+
+def test_uci_handshake(tmp_path):
+    d = Driver(cwd=tmp_path, env=dict(os.environ))
+    try:
+        d.send("uci")
+        assert d.expect("id name") == "id name DaVinci"
+        assert d.expect("id author") == "id author Caleb"
+        d.expect("uciok")
+        options = " ".join(line for line in d.seen if line.startswith("option"))
+        for name in ("BaseEnginePath", "ModelPath", "Candidates", "StyleMargin", "StyleOff", "Hash", "Threads",
+                     "MoveOverhead"):
+            assert f"option name {name} type" in options
+        assert "option name Candidates type spin default 5 min 1 max 8" in options
+        assert "option name StyleMargin type spin default 15 min 0 max 100" in options
+        assert "option name StyleOff type check default false" in options
+    finally:
+        d.close()
+
+
+def test_go_clock_plays_legal_move_and_forwards_info(make, fake_log):
+    d = make()
+    d.send("position startpos moves e2e4")
+    d.send("go wtime 60000 btime 60000")
+    best = d.expect("bestmove").split()[1]
+    after_e4 = chess.Board()
+    after_e4.push_uci("e2e4")
+    assert legal(after_e4, best)
+    assert any(line.startswith("info multipv") for line in d.seen)  # Patricia's lines reach the GUI
+    sent = log_lines(fake_log)
+    assert "go movetime 1900" in sent  # 60000/30 - 100 ms overhead
+    assert "setoption name MultiPV value 5" in sent  # Candidates default
+    assert "setoption name Skill_Level value 21" in sent  # full strength, only because Fake advertises it
+    assert "position startpos moves e2e4" in sent
+
+
+def test_passthrough_plays_base_engine_move(make):
+    d = make()
+    d.send("position startpos")
+    d.send("go movetime 300")
+    # Fake plays the first legal move in UCI order from the start position.
+    assert d.expect("bestmove") == "bestmove a2a3"
+    log = [line for line in d.seen if line.startswith("info string")]
+    assert any("a2a3" in line for line in log)
+
+
+def test_style_off_uses_single_pv(make, fake_log):
+    d = make()
+    d.send("setoption name StyleOff value true")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    d.expect("bestmove")
+    sent = log_lines(fake_log)
+    assert "setoption name MultiPV value 1" in sent
+    assert "setoption name MultiPV value 5" not in sent
+
+
+def test_hash_and_threads_forwarded(make, fake_log):
+    d = make()
+    d.send("setoption name Hash value 256")
+    d.send("setoption name Threads value 2")
+    d.send("isready")
+    d.expect("readyok")
+    sent = log_lines(fake_log)
+    assert "setoption name Hash value 256" in sent
+    assert "setoption name Threads value 2" in sent
+
+
+def test_single_legal_move_is_instant(make, fake_log):
+    d = make()
+    # After 1. e4 f6 2. Qh5+ Black's only legal move is g6.
+    d.send("position startpos moves e2e4 f7f6 d1h5")
+    d.send("go wtime 60000 btime 60000")
+    assert d.expect("bestmove") == "bestmove g7g6"
+    assert not any(line.startswith("go") for line in log_lines(fake_log))
+
+
+def test_base_engine_crash_still_answers(make):
+    d = make(mode="crash")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert legal(chess.STARTING_FEN, d.expect("bestmove").split()[1])
+    # The next search restarts the base engine (which crashes again) and still answers.
+    d.send("position startpos moves e2e4")
+    d.send("go movetime 300")
+    after_e4 = chess.Board()
+    after_e4.push_uci("e2e4")
+    assert legal(after_e4, d.expect("bestmove").split()[1])
+
+
+def test_illegal_base_move_falls_back_to_top_line(make):
+    d = make(mode="illegal")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a3"  # multipv 1 line, not Fake's illegal e2e5
+
+
+def test_hanging_base_engine_times_out(make):
+    d = make(mode="hang")
+    d.send("position startpos")
+    start = time.time()
+    d.send("go movetime 300")
+    assert legal(chess.STARTING_FEN, d.expect("bestmove", timeout=10).split()[1])
+    assert time.time() - start < 5
+
+
+def test_infinite_until_stop(make):
+    d = make()
+    d.send("position startpos")
+    d.send("go infinite")
+    d.expect("info multipv")
+    time.sleep(0.3)
+    assert not any(line.startswith("bestmove") for line in d.seen)
+    d.send("stop")
+    assert d.expect("bestmove") == "bestmove a2a3"
+
+
+def test_isready_during_search(make):
+    d = make()
+    d.send("position startpos")
+    d.send("go infinite")
+    d.expect("info multipv")
+    d.send("isready")
+    d.expect("readyok", timeout=2)
+    d.send("stop")
+    d.expect("bestmove")
+
+
+def test_bad_position_does_not_crash(make):
+    d = make()
+    d.send("position startpos moves e2e5")
+    d.send("isready")
+    d.expect("readyok")
+    d.send("position startpos")
+    d.send("go movetime 300")
+    d.expect("bestmove")
+
+
+def test_quit_exits_promptly(make):
+    d = make()
+    d.send("position startpos")
+    d.send("go infinite")
+    d.expect("info multipv")
+    d.send("quit")
+    assert d.proc.wait(timeout=3) == 0
+
+
+def test_missing_base_engine_still_answers(tmp_path, fake_log):
+    d = start(tmp_path, fake_log, engine=tmp_path / "does-not-exist")
+    try:
+        d.send("position startpos")
+        d.send("go movetime 300")
+        assert legal(chess.STARTING_FEN, d.expect("bestmove").split()[1])
+        assert any("does-not-exist" in line for line in d.seen if line.startswith("info string"))
+    finally:
+        d.close()
+
+
+# --- Real Patricia -------------------------------------------------------------
+
+needs_patricia = pytest.mark.skipif(not PATRICIA.exists(), reason="engines/patricia not built")
+
+
+@needs_patricia
+def test_real_patricia_default_path(tmp_path):
+    # No BaseEnginePath set: the default ./engines/patricia resolves against the repo.
+    d = Driver(cwd=tmp_path, env=dict(os.environ))
+    try:
+        d.send("uci")
+        d.expect("uciok")
+        d.send("isready")
+        d.expect("readyok")
+        for moves in ["", " moves e2e4 e7e5", " moves d2d4 g8f6 c2c4 e7e6"]:
+            board = chess.Board()
+            for uci in moves.split()[1:]:
+                board.push_uci(uci)
+            d.send("position startpos" + moves)
+            d.send("go wtime 10000 btime 10000 winc 100 binc 100")
+            assert legal(board, d.expect("bestmove").split()[1])
+        assert any(line.startswith("info multipv 3") for line in d.seen)
+    finally:
+        d.close()

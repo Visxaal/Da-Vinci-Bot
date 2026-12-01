@@ -1,0 +1,8 @@
+#!/bin/sh
+# Launcher for chess GUIs: runs davinci.py with the repo's virtual environment,
+# whatever directory the GUI starts it from.
+DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$DIR/.venv/bin/python" ]; then
+  exec "$DIR/.venv/bin/python" "$DIR/davinci.py" "$@"
+fi
+exec python3 "$DIR/davinci.py" "$@"
