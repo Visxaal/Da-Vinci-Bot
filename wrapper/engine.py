@@ -75,7 +75,7 @@ OPTIONS = [
     Option("BaseEnginePath", "string", "./engines/patricia"),
     Option("ModelPath", "string", "./style/weights.json"),
     Option("Candidates", "spin", 5, 1, 16),
-    Option("StyleMargin", "spin", 15, 0, 1000),  # tenths of a percent of win probability
+    Option("StyleMargin", "spin", 5, 0, 1000),  # tenths of a percent of win probability (DESIGN.md 17)
     Option("StyleTemperature", "spin", 0, 0, 300),  # hundredths; 0 = always the style favourite
     Option("StyleOff", "check", False),
     Option("SearchMode", "combo", "verify", choices=("verify", "multipv")),
