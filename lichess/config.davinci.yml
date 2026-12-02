@@ -19,7 +19,7 @@ engine:
     offer_draw_moves: 10
     offer_draw_pieces: 10
   uci_options:
-    Threads: 4                     # the MacBook Air's performance cores
+    Threads: 2                     # two games at once share the Air's 4 performance cores
     Hash: 256
     MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
     MaxMoveTime: 15000             # think at most 15 s per move (the clock usually allows less)
@@ -32,20 +32,25 @@ abort_time: 30
 fake_think_time: false
 
 challenge:
-  concurrency: 1
+  concurrency: 2                   # up to two games at once
+  games_reserved_for_humans: 1     # one slot always free for human challengers
+  preference: "human"              # humans first when several challenges are waiting
   accept_bot: true
   only_bot: false
   max_increment: 20
   min_increment: 0
-  max_base: 1800
-  min_base: 60
+  max_base: 3600                   # up to 60-minute games
+  min_base: 60                     # from 1-minute bullet
   variants:
     - standard
-  time_controls:                   # start with blitz and rapid (DESIGN.md section 8)
+  time_controls:
+    - bullet
     - blitz
     - rapid
+    - classical
   modes:
-    - casual                       # add "rated" once it has run cleanly for a while
+    - casual
+    - rated
 
 greeting:
   hello: "Hi! I'm {me}: an engine's strength, picking moves in my creator's style. Good luck!"
@@ -54,3 +59,19 @@ greeting:
   goodbye_spectators: "Thanks for watching!"
 
 pgn_directory: "game_records"
+
+matchmaking:                       # challenge other bots after a few idle minutes
+  allow_matchmaking: true
+  allow_during_games: false
+  challenge_variant: "standard"
+  challenge_timeout: 5             # minutes idle before challenging
+  challenge_initial_time:          # seconds, chosen at random
+    - 180
+    - 300
+  challenge_increment:
+    - 2
+    - 3
+  challenge_mode: "rated"
+  opponent_rating_difference: 300
+  rating_preference: "none"
+  challenge_filter: coarse         # don't repeat challenges that a bot declined

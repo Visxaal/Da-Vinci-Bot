@@ -97,17 +97,29 @@ A bot is online while its terminal runs. Stop it with `Ctrl-C`.
 
 - **Keep the Mac awake.** `run-bot.sh` uses `caffeinate`, so the Mac won't idle-sleep. Closing the lid still sleeps a MacBook, though, so leave it open.
 - **Both at once is fine:** DaVinci uses 4 threads and Little DaVinci 1.
-- **To try one,** challenge it from your own account. Pick **casual blitz or rapid**, since that's all they accept for now.
+- **To try one,** challenge it from your own account: any time control from 1-minute bullet to 60-minute classical.
 - **Game records** are saved in `lichess-bot/game_records/`.
 
 ## What the configs do
 
-- **Challenges:** casual only, blitz and rapid, base time 1 to 30 minutes, increment up to 20 s, one game at a time. To allow rated games, add `- rated` under `modes`. Keep Little DaVinci casual, since it plays weaker moves on purpose.
+**Challenges** (both bots):
+- **Time controls:** bullet, blitz, rapid and classical, with 1 to 60 minutes base and up to 20 s increment.
+- **Two games at once,** with one slot always kept free for humans. When several challenges wait, humans go first.
+- **Rated games:** VitruvianBot accepts casual and rated. SfumatoBot (Little DaVinci) stays **casual only**, because it plays weaker human-style moves on purpose, and lichess-bot's own config says to accept rated games only with engines that try to win.
+
+**Matchmaking:** after 5 idle minutes, each bot challenges another bot within 300 rating points, at 3+2 or 5+3. VitruvianBot's challenges are rated, SfumatoBot's casual. This earns a rating, fills the game history, and keeps the bots visible in the active bots list.
+
+**Engine:**
+- **Threads:** VitruvianBot uses 2 threads per game, so two games share the Air's 4 performance cores. SfumatoBot uses 1.
+- **Speed:** up to 15 s per move, at most 2 s in the first 10 moves, and about 0.5 s for book moves.
 - **Moves come only from the engine.** Online books, cloud analysis and tablebases are off, and DaVinci's own opening book is used instead.
-- **Clocks:** `move_overhead: 1000` sets aside 1 s per move for network lag. Increase it if a bot ever loses on time.
-- **Draws and resignation:** draws are offered or accepted in dead-equal endgames, and the bots never resign.
-- **Engine options** (`uci_options`): Threads, Hash and DaVinci's own options, such as `StyleMargin`, `OwnBook` and `StyleTemperature`, can all be set here.
 
-## Profile
+**Clocks:** `move_overhead: 1000` sets aside 1 s per move for network lag. Increase it if a bot ever loses on time, especially in bullet.
 
-Lichess has no profile pictures, but you can describe each bot in its profile (Preferences, then Edit profile) and link to its image in the repo: `assets/davinci.png` or `assets/little-davinci.png`.
+**Draws and resignation:** draws are offered or accepted in dead-equal endgames, and the bots never resign.
+
+**Engine options** (`uci_options`): Threads, Hash and DaVinci's own options, such as `StyleMargin`, `OwnBook` and `StyleTemperature`, can all be set here.
+
+## Profile and sharing
+
+`lichess/PROFILE.md` has ready-to-paste bios and links for both bots, plus direct challenge links and ideas for where to share them.
