@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Little DaVinci</title>
+  <defs>
+    <radialGradient id="paper" cx="50%" cy="45%" r="70%">
+      <stop offset="0%" stop-color="#f8f0de"/>
+      <stop offset="100%" stop-color="#e3cfa3"/>
+    </radialGradient>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(38)">
+      <line x1="0" y1="0" x2="0" y2="7" stroke="#6f4a2a" stroke-width="1.5" opacity="0.85"/>
+    </pattern>
+    <pattern id="paperhatch" width="11" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
+      <line x1="0" y1="0" x2="0" y2="11" stroke="#6f4a2a" stroke-width="0.6" opacity="0.10"/>
+    </pattern>
+  </defs>
+  <rect width="512" height="512" fill="url(#paper)"/>
+  <rect width="512" height="512" fill="url(#paperhatch)"/>
+
+  <!-- Construction lines -->
+  <g fill="none" stroke="#6f4a2a" opacity="0.35" stroke-width="1">
+    <line x1="91.0" y1="108" x2="421.0" y2="438"/>
+    <line x1="421.0" y1="108" x2="91.0" y2="438"/>
+    <line x1="256" y1="20" x2="256" y2="456"/>
+    <line x1="73.0" y1="238" x2="439.0" y2="238"/>
+    <circle cx="256" cy="238" r="100" stroke-dasharray="3 6"/>
+  </g>
+  <g stroke="#6f4a2a" opacity="0.5" stroke-width="1">
+    <line x1="91.0" y1="432" x2="91.0" y2="444"/><line x1="132.2" y1="432" x2="132.2" y2="444"/><line x1="173.5" y1="432" x2="173.5" y2="444"/><line x1="214.8" y1="432" x2="214.8" y2="444"/><line x1="256.0" y1="432" x2="256.0" y2="444"/><line x1="297.2" y1="432" x2="297.2" y2="444"/><line x1="338.5" y1="432" x2="338.5" y2="444"/><line x1="379.8" y1="432" x2="379.8" y2="444"/><line x1="421.0" y1="432" x2="421.0" y2="444"/>
+  </g>
+
+  <!-- Circle and square -->
+  <g fill="none" stroke="#6f4a2a" stroke-linecap="round">
+    <circle cx="256" cy="238" r="200" stroke-width="3" opacity="0.85"/>
+    <circle cx="257.5" cy="237" r="201" stroke-width="1" opacity="0.4"/>
+    <rect x="91.0" y="108" width="330" height="330" stroke-width="2.6" opacity="0.8"/>
+    <rect x="89.5" y="109" width="332" height="329" stroke-width="0.9" opacity="0.35"/>
+  </g>
+  <text x="256" y="196" font-family="FreeSerif" font-size="96" text-anchor="middle" fill="#6f4a2a" opacity="0.32">♕</text>
+  <path d="M256 221 L256 205 M250 212 L256 204 L262 212" fill="none" stroke="#6f4a2a" stroke-width="1.6" opacity="0.45" stroke-linecap="round"/>
+  <!-- The piece: hatched body under the outline glyph, like an engraving -->
+  <text x="256" y="372" font-family="FreeSerif" font-size="232" text-anchor="middle" fill="url(#hatch)">♟</text>
+  <text x="256" y="372" font-family="FreeSerif" font-size="232" text-anchor="middle" fill="#6f4a2a">♙</text>
+
+  <!-- Mirror-written note -->
+  <text transform="translate(512 0) scale(-1 1)" x="420" y="74" font-family="FreeSerif" font-style="italic"
+        font-size="17" fill="#6f4a2a" opacity="0.6" text-anchor="middle">un giorno, regina</text>
+
+  <!-- Name -->
+  <text x="256" y="482" font-family="FreeSerif" font-style="italic" font-size="34"
+        text-anchor="middle" fill="#6f4a2a" letter-spacing="1">Little DaVinci</text>
+</svg>
