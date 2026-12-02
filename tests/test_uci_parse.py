@@ -127,3 +127,9 @@ def test_append_move():
     assert append_move("position startpos moves e2e4", "e7e5") == "position startpos moves e2e4 e7e5"
     fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"
     assert append_move(f"position fen {fen}", "e2e4") == f"position fen {fen} moves e2e4"
+
+
+def test_search_time_moves_left():
+    # Against computers DaVinci assumes 20 moves left instead of 30: more time per move.
+    assert search_time_ms(GoParams(wtime=60000), chess.WHITE, overhead_ms=100, moves_left=20) == 2900
+    assert search_time_ms(GoParams(wtime=60000), chess.WHITE, overhead_ms=100) == 1900

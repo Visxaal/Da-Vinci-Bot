@@ -90,8 +90,25 @@ OPTIONS = [
     Option("OpeningMoves", "spin", 10, 0, 100),  # how many of my first moves count as the opening
     Option("Hash", "spin", 32, 1, 131072),  # forwarded to the base engine
     Option("Threads", "spin", 1, 1, 1024),  # forwarded to the base engine
+    Option("SyzygyPath", "string", ""),  # endgame tablebases, forwarded when set
+    # Against computers (UCI_Opponent says "computer", or the title is BOT) these replace the
+    # settings above. Style stays on; DaVinci just stops giving away strength that isn't style.
+    Option("UCI_Opponent", "string", ""),  # set by lichess-bot: "<title> <rating> <computer|human> <name>"
+    Option("BotStyleMargin", "spin", 0, 0, 1000),
+    Option("BotBookMargin", "spin", 20, 0, 1000),
+    Option("BotMaxMoveTime", "spin", 0, 0, 600000),  # 0 = no cap
+    Option("BotOpeningMoveTime", "spin", 0, 0, 600000),  # 0 = no cap
+    Option("BotMovesLeft", "spin", 20, 5, 60),  # spend about 1/20 of the clock per move (humans: 1/30)
+    Option("BotThreads", "spin", 0, 0, 1024),  # 0 = same as Threads
 ]
-FORWARDED = ("Hash", "Threads")
+FORWARDED = ("Hash", "Threads", "SyzygyPath")
+HUMAN_MOVES_LEFT = 30
+BOT_OVERRIDES = {  # setting -> its bot-game replacement
+    "StyleMargin": "BotStyleMargin",
+    "BookMargin": "BotBookMargin",
+    "MaxMoveTime": "BotMaxMoveTime",
+    "OpeningMoveTime": "BotOpeningMoveTime",
+}
 
 # Engine identities. Little DaVinci samples your moves from a much wider set, mistakes included.
 PROFILES = {
@@ -99,7 +116,9 @@ PROFILES = {
     "little": {
         "name": "Little DaVinci",
         "defaults": {"Candidates": 8, "StyleMargin": 100, "StyleTemperature": 100, "SearchMode": "multipv",
-                     "BookMargin": 100},
+                     "BookMargin": 100,
+                     # Little DaVinci keeps its human style against everyone, bots included.
+                     "BotStyleMargin": 100, "BotBookMargin": 100},
     },
 }
 
@@ -128,6 +147,7 @@ class DaVinci:
         self.values = {opt.name: opt.default for opt in self.option_list}
         self.rng = random.Random()
         self.stop_requested = False
+        self.vs_computer = False  # from UCI_Opponent; reset by ucinewgame
         self.board = chess.Board()
         self.position_cmd = "position startpos"
         self.base: BaseEngine | None = None
@@ -160,7 +180,9 @@ class DaVinci:
         try:
             base.handshake()
             for name in FORWARDED:
-                base.set_option(name, self.values[name])
+                if name == "SyzygyPath" and not self.values[name]:
+                    continue
+                base.set_option(name, self.threads() if name == "Threads" else self.values[name])
             base.set_option("Skill_Level", FULL_STRENGTH)
             base.set_option("Move_Overhead", BASE_MOVE_OVERHEAD_MS)
             base.isready()
@@ -246,6 +268,7 @@ class DaVinci:
             self.set_option(line)
         elif cmd == "ucinewgame":
             self.wait_for_search()
+            self.set_opponent("")  # lichess-bot sends UCI_Opponent again right after this
             if self.base is not None and self.base.alive:
                 try:
                     self.base.send("ucinewgame")
@@ -292,9 +315,44 @@ class DaVinci:
         except ValueError as e:
             self.note(f"error: bad value for {option.name}: {e}")
             return
-        if option.name in FORWARDED and self.base is not None and self.base.alive:
+        if option.name == "UCI_Opponent":
+            self.set_opponent(self.values["UCI_Opponent"])
+        elif option.name == "BotThreads":
+            self.apply_threads()
+        elif option.name in FORWARDED and self.base is not None and self.base.alive:
             try:
-                self.base.set_option(option.name, self.values[option.name])
+                value = self.threads() if option.name == "Threads" else self.values[option.name]
+                self.base.set_option(option.name, value)
+            except BaseEngineError as e:
+                self.note(f"error: {e}")
+
+    # --- opponent-dependent settings -------------------------------------------------
+
+    def set_opponent(self, info: str) -> None:
+        """UCI_Opponent is "<title> <rating> <computer|human> <name>" (python-chess format)."""
+        tokens = info.split()
+        vs_computer = len(tokens) >= 3 and (tokens[2].lower() == "computer" or tokens[0].upper() == "BOT")
+        if vs_computer != self.vs_computer:
+            self.vs_computer = vs_computer
+            self.apply_threads()
+        if tokens:
+            self.note(f"opponent {' '.join(tokens[3:]) or '?'}: {'computer' if vs_computer else 'human'} settings")
+
+    def eff(self, name: str):
+        """A setting's value for this game: its Bot* replacement against computers."""
+        if self.vs_computer and name in BOT_OVERRIDES:
+            return self.values[BOT_OVERRIDES[name]]
+        return self.values[name]
+
+    def threads(self) -> int:
+        if self.vs_computer and self.values["BotThreads"] > 0:
+            return self.values["BotThreads"]
+        return self.values["Threads"]
+
+    def apply_threads(self) -> None:
+        if self.base is not None and self.base.alive:
+            try:
+                self.base.set_option("Threads", self.threads())
             except BaseEngineError as e:
                 self.note(f"error: {e}")
 
@@ -313,12 +371,13 @@ class DaVinci:
             return
 
         go = parse_go(go_line)
-        budget_ms = search_time_ms(go, board.turn, self.values["MoveOverhead"])
-        if budget_ms is not None and self.values["MaxMoveTime"] > 0:
-            budget_ms = min(budget_ms, self.values["MaxMoveTime"])
-        if (budget_ms is not None and self.values["OpeningMoveTime"] > 0
+        moves_left = self.values["BotMovesLeft"] if self.vs_computer else HUMAN_MOVES_LEFT
+        budget_ms = search_time_ms(go, board.turn, self.values["MoveOverhead"], moves_left)
+        if budget_ms is not None and self.eff("MaxMoveTime") > 0:
+            budget_ms = min(budget_ms, self.eff("MaxMoveTime"))
+        if (budget_ms is not None and self.eff("OpeningMoveTime") > 0
                 and board.fullmove_number <= self.values["OpeningMoves"]):
-            budget_ms = min(budget_ms, self.values["OpeningMoveTime"])
+            budget_ms = min(budget_ms, self.eff("OpeningMoveTime"))
         if budget_ms is not None:
             go_cmd = f"go movetime {budget_ms}"
         elif go.depth is not None:
@@ -337,8 +396,10 @@ class DaVinci:
         try:
             base = self.ensure_base()
             if book_move is not None:
-                # A short search, then one check of the book move: openings come out quickly.
-                budget_ms = min(budget_ms, BOOK_MOVE_MS)
+                # A short search, then one check of the book move: openings come out quickly
+                # against humans. Against computers, nobody's waiting: use the whole budget.
+                if not self.vs_computer:
+                    budget_ms = min(budget_ms, BOOK_MOVE_MS)
                 main_ms = max(PANIC_SEARCH_MS, int(budget_ms * MAIN_SEARCH_SHARE))
                 base.set_multipv(self.values["Candidates"] if self.values["SearchMode"] == "multipv" else 1)
                 result = base.search(self.position_cmd, f"go movetime {main_ms}", main_ms)
@@ -408,7 +469,7 @@ class DaVinci:
             if line1 and checked:
                 best, mine = line1[0], checked[0]
                 scores = f"wp {win_prob(mine):.1f} vs Patricia's {best.move} {win_prob(best):.1f}"
-                if within_margin(best, mine, self.values["BookMargin"]):
+                if within_margin(best, mine, self.eff("BookMargin")):
                     return book_move, f"{desc}: {scores}"
                 prefix = f"{desc} rejected ({scores}); "
             checked = []  # the book check isn't a style candidate
@@ -422,7 +483,7 @@ class DaVinci:
             weights = self.ensure_weights()
             if weights is not None:
                 candidates = result.ranked()[:1] + checked if checked else result.ranked()
-                choice = choose_move(board, candidates, weights, self.values["StyleMargin"],
+                choice = choose_move(board, candidates, weights, self.eff("StyleMargin"),
                                      self.values["StyleTemperature"] / 100, self.rng)
                 if choice is not None:
                     return choice.move, choice.reason

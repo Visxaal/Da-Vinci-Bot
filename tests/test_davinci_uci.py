@@ -158,6 +158,10 @@ def test_uci_handshake(tmp_path):
         assert "option name SearchMode type combo default verify var verify var multipv" in options
         assert "option name StyleChecks type spin default 2 min 0 max 8" in options
         assert "option name MaxMoveTime type spin default 0 min 0 max 600000" in options
+        assert "option name UCI_Opponent type string default " in options
+        assert "option name BotStyleMargin type spin default 0 min 0 max 1000" in options
+        assert "option name BotBookMargin type spin default 20 min 0 max 1000" in options
+        assert "option name BotMovesLeft type spin default 20 min 5 max 60" in options
         assert "option name OpeningMoveTime type spin default 0 min 0 max 600000" in options
         assert "option name OpeningMoves type spin default 10 min 0 max 100" in options
     finally:
@@ -412,6 +416,97 @@ def test_little_davinci_samples_varied_moves(make, fake_log):
         picks.add(d.expect("bestmove").split()[1])
     assert len(picks) > 1
     assert "setoption name MultiPV value 8" in log_lines(fake_log)
+
+
+# --- Opponent-aware settings (UCI_Opponent) ---------------------------------------
+
+BOT_OPPONENT = "setoption name UCI_Opponent value BOT 2950 computer SomeEngine"
+HUMAN_OPPONENT = "setoption name UCI_Opponent value none 1800 human someone"
+
+
+def test_bot_opponent_uses_bot_style_margin(make, tmp_path):
+    # b1c3 (cp 70) is about 2.7% worse than a2a3 (cp 100). With StyleMargin 30 a human game
+    # plays the liked b1c3; against a computer BotStyleMargin (default 0) keeps a2a3.
+    d = make()
+    d.send("setoption name SearchMode value multipv")
+    d.send("setoption name StyleMargin value 30")
+    d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f466=5.0)}")
+    d.send(HUMAN_OPPONENT)
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove b1c3"
+    d.send(BOT_OPPONENT)
+    d.send("position startpos")
+    d.send("go movetime 300")
+    assert d.expect("bestmove") == "bestmove a2a3"
+    assert any("SomeEngine: computer settings" in line for line in d.seen)
+
+
+def test_bot_opponent_uses_the_clock_without_caps(make, fake_log):
+    d = make()
+    d.send("setoption name MaxMoveTime value 300")
+    d.send("setoption name OpeningMoveTime value 200")
+    d.send(BOT_OPPONENT)
+    d.send("position startpos")
+    d.send("go wtime 60000 btime 60000")  # vs computer: 60000/20 - 100 = 2900, uncapped
+    d.expect("bestmove", timeout=8)
+    assert "go movetime 2029" in log_lines(fake_log)  # verify mode: int(2900 * 0.7) = 2029 (float rounding)
+
+
+def test_ucinewgame_resets_to_human_settings(make, fake_log):
+    d = make()
+    d.send("setoption name OpeningMoveTime value 200")
+    d.send(BOT_OPPONENT)
+    d.send("ucinewgame")  # a new game without opponent info: human settings again
+    d.send("position startpos")
+    d.send("go wtime 60000 btime 60000")
+    d.expect("bestmove", timeout=8)
+    assert "go movetime 140" in log_lines(fake_log)  # 70% of the 200 ms opening cap
+
+
+def test_bot_threads_forwarded_only_against_computers(make, fake_log):
+    d = make()
+    d.send("setoption name Threads value 1")
+    d.send("setoption name BotThreads value 2")
+    d.send("isready")
+    d.expect("readyok")
+    d.send(BOT_OPPONENT)
+    d.send("isready")
+    d.expect("readyok")
+    assert wait_for_log(fake_log, "setoption name Threads value 2")
+    d.send("ucinewgame")
+    d.send("isready")
+    d.expect("readyok")
+    # back to Threads 1 for the human game (sent again after the BotThreads switch)
+    assert wait_for_log(fake_log, "ucinewgame")
+    assert log_lines(fake_log).count("setoption name Threads value 1") >= 2
+
+
+def test_syzygy_path_forwarded_when_set(make, fake_log):
+    d = make()
+    d.send("setoption name SyzygyPath value /data/syzygy")
+    d.send("isready")
+    d.expect("readyok")
+    assert wait_for_log(fake_log, "setoption name SyzygyPath value /data/syzygy")
+
+
+def test_syzygy_path_not_sent_when_empty(make, fake_log):
+    d = make()
+    d.send("isready")
+    d.expect("readyok")
+    assert not any("SyzygyPath" in line for line in log_lines(fake_log))
+
+
+def test_little_davinci_keeps_style_against_bots(tmp_path):
+    d = Driver(cwd=tmp_path, env=dict(os.environ), args=["--little"])
+    try:
+        d.send("uci")
+        d.expect("uciok")
+        options = " ".join(line for line in d.seen if line.startswith("option"))
+        assert "option name BotStyleMargin type spin default 100" in options
+        assert "option name BotBookMargin type spin default 100" in options
+    finally:
+        d.close()
 
 
 def test_single_legal_move_is_instant(make, fake_log):

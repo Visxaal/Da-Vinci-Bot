@@ -12,9 +12,11 @@ PANIC_CLOCK_MS = 2000  # under this, allow searches as short as PANIC_SEARCH_MS
 PANIC_SEARCH_MS = 10
 
 
-def search_time_ms(go: GoParams, color: chess.Color, overhead_ms: int) -> int | None:
+def search_time_ms(go: GoParams, color: chess.Color, overhead_ms: int,
+                   moves_left: int = MOVES_LEFT_GUESS) -> int | None:
     """Milliseconds to give the base engine, after subtracting `overhead_ms` for the second
-    process and Python. None means no clock applies (infinite, depth or nodes search)."""
+    process and Python. `moves_left` is the assumed number of moves still to play (a lower
+    value spends more time per move). None means no clock applies (infinite, depth or nodes)."""
     if go.movetime is not None:
         return max(PANIC_SEARCH_MS, go.movetime - overhead_ms)
 
@@ -22,7 +24,7 @@ def search_time_ms(go: GoParams, color: chess.Color, overhead_ms: int) -> int | 
     if remaining is None:
         return None
     increment = (go.winc if color == chess.WHITE else go.binc) or 0
-    moves_left = min(go.movestogo, MOVES_LEFT_GUESS) if go.movestogo else MOVES_LEFT_GUESS
+    moves_left = min(go.movestogo, moves_left) if go.movestogo else moves_left
 
     budget = min(remaining / moves_left + INCREMENT_SHARE * increment, remaining * MAX_CLOCK_SHARE)
     floor = MIN_SEARCH_MS if remaining >= PANIC_CLOCK_MS else PANIC_SEARCH_MS
