@@ -33,7 +33,7 @@ chmod 600 ~/.config/davinci-bot/*.token
 
 The tokens never go into the repo. `run-bot.sh` reads them from these files, or from the `LICHESS_BOT_TOKEN` environment variable.
 
-**3. Install lichess-bot inside the repo.** The `lichess-bot/` folder is gitignored. Run these from the repo root:
+**3. Install lichess-bot inside the repo.** The `lichess-bot/` folder is gitignored. lichess-bot needs **Python 3.11 or newer** (see "Python version" below if your default `python3` is older). Run these from the repo root:
 
 ```bash
 git clone --depth 1 https://github.com/lichess-bot-devs/lichess-bot.git lichess-bot
@@ -58,6 +58,28 @@ Once the upgrade succeeds, the bot comes online. Stop it with `Ctrl-C`, then do 
 ```bash
 lichess/run-bot.sh little -u
 ```
+
+### Python version
+
+If `run-bot.sh` says lichess-bot needs Python 3.11, rebuild its environment with a newer Python. With pyenv:
+
+```bash
+pyenv install -s 3.12
+```
+
+```bash
+rm -rf lichess-bot/venv
+```
+
+```bash
+"$(pyenv root)/versions/$(pyenv latest 3.12)/bin/python" -m venv lichess-bot/venv
+```
+
+```bash
+lichess-bot/venv/bin/pip install -r lichess-bot/requirements.txt
+```
+
+DaVinci itself runs from the project's own `.venv`, so only lichess-bot needs this.
 
 ## Running
 

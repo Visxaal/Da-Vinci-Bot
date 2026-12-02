@@ -16,6 +16,14 @@ CONFIG="$REPO/lichess/config.$BOT.yml"
 [ -f "$CONFIG" ] || { echo "No config for '$BOT' (expected $CONFIG)" >&2; exit 1; }
 [ -d "$REPO/lichess-bot" ] || { echo "lichess-bot isn't installed at $REPO/lichess-bot (see lichess/README.md)" >&2; exit 1; }
 
+PY="$REPO/lichess-bot/venv/bin/python"
+[ -x "$PY" ] || { echo "lichess-bot has no venv at lichess-bot/venv (see lichess/README.md)" >&2; exit 1; }
+"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
+  echo "lichess-bot needs Python 3.11 or newer; lichess-bot/venv has $("$PY" --version 2>&1)." >&2
+  echo "Rebuild it with a newer Python (see 'Python version' in lichess/README.md)." >&2
+  exit 1
+}
+
 if [ -z "$LICHESS_BOT_TOKEN" ]; then
   TOKEN_FILE="$HOME/.config/davinci-bot/$BOT.token"
   [ -r "$TOKEN_FILE" ] || { echo "No token: set LICHESS_BOT_TOKEN or create $TOKEN_FILE" >&2; exit 1; }
