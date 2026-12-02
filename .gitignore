@@ -11,3 +11,4 @@ engines/src/
 lichess-bot/
 docs/engine-guide/build/
 engines/syzygy/
+engines/stockfish
