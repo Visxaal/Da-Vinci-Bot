@@ -6,7 +6,8 @@
 # Then checks it: the bench node count must match the release's fingerprint,
 # a short search must return a bestmove, and MultiPV must report several lines.
 #
-# Env overrides: PATRICIA_TAG (default 5.1), CXXFLAGS_OVERRIDE (compiler flags).
+# Env overrides: PATRICIA_TAG (default 5.1), CXXFLAGS_OVERRIDE (compiler flags),
+# PATRICIA_NEON=0 (don't apply tools/patches/patricia-neon.patch).
 set -euo pipefail
 
 PATRICIA_TAG="${PATRICIA_TAG:-5.1}"
@@ -31,6 +32,20 @@ if [ ! -d "$SRC_DIR" ]; then
   mkdir -p "$(dirname "$SRC_DIR")"
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$PATRICIA_TAG" \
     https://github.com/Adam-Kulju/Patricia.git "$SRC_DIR"
+fi
+
+# Our NEON port (ARM: Apple Silicon, Ampere). Patricia only has AVX2/AVX-512 fast paths,
+# so on ARM it otherwise runs generic code. The patch adds NEON versions of the same
+# operations; the bench fingerprint below proves the results are identical. It doesn't
+# change x86 builds (the AVX2 branch comes first).
+PATCH="$REPO_ROOT/tools/patches/patricia-neon.patch"
+if [ "${PATRICIA_NEON:-1}" = 1 ] && [ "$PATRICIA_TAG" = 5.1 ]; then
+  if git -C "$SRC_DIR" apply --reverse --check "$PATCH" 2>/dev/null; then
+    echo "==> NEON patch already applied"
+  else
+    echo "==> Applying the NEON patch"
+    git -C "$SRC_DIR" apply "$PATCH"
+  fi
 fi
 
 echo "==> Building with: $FLAGS"

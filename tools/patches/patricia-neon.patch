@@ -1,0 +1,140 @@
+diff --git a/engine/src/nnue.h b/engine/src/nnue.h
+index d0ed5bc..8295288 100644
+--- a/engine/src/nnue.h
++++ b/engine/src/nnue.h
+@@ -53,7 +53,7 @@ inline constexpr size_t MAX_ACCUMULATOR_SUBS = 2;
+ inline constexpr size_t MAX_BOARD_PIECES = 64;
+ 
+ static_assert(SCRELU_MAX == QA, "SCReLU clamp upper bound must equal QA");
+-#if defined(__AVX512BW__) || defined(__AVX2__)
++#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON)
+ static_assert(LAYER1_SIZE % (REGISTER_SIZE * 2) == 0,
+               "LAYER1_SIZE must be a multiple of the SIMD register width");
+ #endif
+@@ -115,6 +115,28 @@ using NnueVec16 = __m256i;
+ inline void nnue_vec_store16(int16_t *dst, NnueVec16 value) noexcept {
+   _mm256_store_si256(reinterpret_cast<__m256i *>(dst), value);
+ }
++#elif defined(__ARM_NEON)
++#define PATRICIA_NNUE_SIMD 1
++using NnueVec16 = int16x8_t;
++[[nodiscard]] inline NnueVec16 nnue_vec_add16(NnueVec16 a,
++                                              NnueVec16 b) noexcept {
++  return vaddq_s16(a, b);
++}
++[[nodiscard]] inline NnueVec16 nnue_vec_sub16(NnueVec16 a,
++                                              NnueVec16 b) noexcept {
++  return vsubq_s16(a, b);
++}
++[[nodiscard]] inline NnueVec16 nnue_vec_sadd16(NnueVec16 a,
++                                               NnueVec16 b) noexcept {
++  return vqaddq_s16(a, b); // saturating, like _mm256_adds_epi16
++}
++[[nodiscard]] inline NnueVec16 nnue_vec_ssub16(NnueVec16 a,
++                                               NnueVec16 b) noexcept {
++  return vqsubq_s16(a, b); // saturating, like _mm256_subs_epi16
++}
++inline void nnue_vec_store16(int16_t *dst, NnueVec16 value) noexcept {
++  vst1q_s16(dst, value);
++}
+ #else
+ #define PATRICIA_NNUE_SIMD 0
+ #endif
+@@ -309,7 +331,7 @@ feature_indices(int piece, int sq) noexcept {
+ screlu_flatten(const std::array<int16_t, LAYER1_SIZE> &us,
+                const std::array<int16_t, LAYER1_SIZE> &them,
+                const std::array<int16_t, LAYER1_SIZE * 2> &weights) noexcept {
+-#if defined(__AVX512BW__) || defined(__AVX2__)
++#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON)
+   const auto accumulate = [](auto &sum, const int16_t *acc, const int16_t *w) {
+     auto v = int16_load(acc);
+     v = vec_int16_clamp(v, SCRELU_MIN_VEC, QA_VEC);
+diff --git a/engine/src/simd.h b/engine/src/simd.h
+index a1f1f79..7aaa125 100644
+--- a/engine/src/simd.h
++++ b/engine/src/simd.h
+@@ -12,6 +12,10 @@ constexpr size_t REGISTER_SIZE = 32;
+ #elif defined(__AVX2__)
+ #include <immintrin.h>
+ constexpr size_t REGISTER_SIZE = 16;
++#elif defined(__ARM_NEON)
++// NEON (Apple Silicon, Ampere and other ARM64): 128-bit vectors, 8 x int16.
++#include <arm_neon.h>
++constexpr size_t REGISTER_SIZE = 8;
+ 
+ #else
+ constexpr size_t REGISTER_SIZE = 0;
+@@ -24,6 +28,8 @@ auto inline int16_load(auto data) {
+   return _mm512_load_si512(reinterpret_cast<const __m512i *>(data));
+ #elif defined(__AVX2__)
+   return _mm256_load_si256(reinterpret_cast<const __m256i *>(data));
++#elif defined(__ARM_NEON)
++  return vld1q_s16(reinterpret_cast<const int16_t *>(data));
+ #else
+   return 0;
+ #endif
+@@ -34,6 +40,8 @@ auto inline get_int16_vec(auto data) {
+   return _mm512_set1_epi16(data);
+ #elif defined(__AVX2__)
+   return _mm256_set1_epi16(data);
++#elif defined(__ARM_NEON)
++  return vdupq_n_s16(static_cast<int16_t>(data));
+ #else
+   return 0;
+ #endif
+@@ -45,6 +53,8 @@ auto inline vec_int16_clamp(auto vec, auto min_vec, auto max_vec) {
+   return vec;
+ #elif defined(__AVX2__)
+   return _mm256_min_epi16(_mm256_max_epi16(vec, min_vec), max_vec);
++#elif defined(__ARM_NEON)
++  return vminq_s16(vmaxq_s16(vec, min_vec), max_vec);
+ #else
+   return 0;
+ #endif
+@@ -55,6 +65,8 @@ auto inline vec_int16_multiply(auto vec1, auto vec2) {
+   return _mm512_mullo_epi16(vec1, vec2);
+ #elif defined(__AVX2__)
+   return _mm256_mullo_epi16(vec1, vec2);
++#elif defined(__ARM_NEON)
++  return vmulq_s16(vec1, vec2);  // wrapping, like _mm256_mullo_epi16
+ #else
+   return 0;
+ #endif
+@@ -65,6 +77,8 @@ auto inline vec_int32_zero() {
+   return _mm512_setzero_si512();
+ #elif defined(__AVX2__)
+   return _mm256_setzero_si256();
++#elif defined(__ARM_NEON)
++  return vdupq_n_s32(0);
+ #else
+   return 0;
+ #endif
+@@ -75,6 +89,8 @@ auto inline vec_int32_add(auto vec1, auto vec2) {
+   return _mm512_add_epi32(vec1, vec2);
+ #elif defined(__AVX2__)
+   return _mm256_add_epi32(vec1, vec2);
++#elif defined(__ARM_NEON)
++  return vaddq_s32(vec1, vec2);
+ #else
+   return 0;
+ #endif
+@@ -85,6 +101,10 @@ auto inline vec_int16_madd_int32(auto vec1, auto vec2) {
+   return _mm512_madd_epi16(vec1, vec2);
+ #elif defined(__AVX2__)
+   return _mm256_madd_epi16(vec1, vec2);
++#elif defined(__ARM_NEON)
++  // like _mm256_madd_epi16: int16 products widened to int32, adjacent pairs added
++  return vpaddq_s32(vmull_s16(vget_low_s16(vec1), vget_low_s16(vec2)),
++                    vmull_high_s16(vec1, vec2));
+ #else
+   return 0;
+ #endif
+@@ -113,6 +133,8 @@ auto inline vec_int32_hadd(auto vec) {
+   auto rel = _mm_extract_epi32(result, 0);
+ 
+   return rel;
++#elif defined(__ARM_NEON)
++  return vaddvq_s32(vec);
+ #else
+   return 0;
+ #endif
