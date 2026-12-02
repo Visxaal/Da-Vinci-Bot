@@ -64,7 +64,7 @@ matchmaking:                       # challenge other bots after a few idle minut
   allow_matchmaking: true
   allow_during_games: false
   challenge_variant: "standard"
-  challenge_timeout: 5             # minutes idle before challenging
+  challenge_timeout: 10            # minutes idle before challenging (bots may play max 100 bot games a day)
   challenge_initial_time:          # seconds, chosen at random
     - 180
     - 300

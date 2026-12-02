@@ -83,6 +83,9 @@ DaVinci itself runs from the project's own `.venv`, so only lichess-bot needs th
 
 ## Running
 
+**To run it 24/7 on a free Oracle Cloud server instead of your Mac,** see `deploy/README.md`.
+
+
 From the repo root, one terminal per bot:
 
 ```bash
@@ -107,7 +110,7 @@ A bot is online while its terminal runs. Stop it with `Ctrl-C`.
 - **Two games at once,** with one slot always kept free for humans. When several challenges wait, humans go first.
 - **Rated games:** VitruvianBot accepts casual and rated. SfumatoBot (Little DaVinci) stays **casual only**, because it plays weaker human-style moves on purpose, and lichess-bot's own config says to accept rated games only with engines that try to win.
 
-**Matchmaking:** after 5 idle minutes, each bot challenges another bot within 300 rating points, at 3+2 or 5+3. VitruvianBot's challenges are rated, SfumatoBot's casual. This earns a rating, fills the game history, and keeps the bots visible in the active bots list.
+**Matchmaking:** after 10 idle minutes (Lichess allows a bot at most 100 games a day against other bots), each bot challenges another bot within 300 rating points, at 3+2 or 5+3. VitruvianBot's challenges are rated, SfumatoBot's casual. This earns a rating, fills the game history, and keeps the bots visible in the active bots list.
 
 **Engine:**
 - **Threads:** VitruvianBot uses 2 threads per game, so two games share the Air's 4 performance cores. SfumatoBot uses 1.
