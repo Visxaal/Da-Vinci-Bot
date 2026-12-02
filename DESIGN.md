@@ -209,6 +209,8 @@ Known trade-off: MultiPV splits search effort, so Patricia searches less deeply 
 
 ## 8. Lichess bot
 
+**Set up in `lichess/`** (see `lichess/README.md`): `config.davinci.yml` (VitruvianBot) and `config.little.yml` (suggested SfumatoBot), and `run-bot.sh`, which reads the token from `~/.config/davinci-bot/<bot>.token` or `LICHESS_BOT_TOKEN`, runs lichess-bot under `caffeinate`, and passes `-u` through for the one-time upgrade. lichess-bot is cloned into the gitignored `lichess-bot/` folder. Both configs were checked with lichess-bot's own config loader, and both launchers with a timed move through python-chess.
+
 - Bot account name: `VitruvianBot`, after Leonardo's Vitruvian Man (`DaVinciBot` is taken). Fallbacks: `SfumatoBot` (Leonardo's soft-blending technique), `ChiaroscuroBot`. All three had no Lichess account on 2026-12-01. Lichess usernames allow letters, numbers, `_` and `-`, no spaces. The engine still identifies itself as `DaVinci` over UCI.
 - I create a new Lichess account for the bot myself. It must have no games played. Then I upgrade it to a bot account with a personal API token that has the `bot:play` scope. I do the token and upgrade steps myself and keep the token out of the repo.
 - Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `davinci.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
@@ -315,7 +317,7 @@ A second engine identity (`little-davinci` launcher, `id name Little DaVinci`) t
 |---|---|---|
 | `SearchMode` | verify | multipv |
 | `Candidates` | 5 | 8 |
-| `StyleMargin` | 15 (tuning, see section 14) | 100 (10%) |
+| `StyleMargin` | 5 (0.5%, section 17) | 100 (10%) |
 | `StyleTemperature` | 0: always the style favourite | 100: sample by the style model's probabilities |
 | `BookMargin` | 50 (5%) | 100 (10%) |
 
@@ -350,3 +352,14 @@ Below the +5 point target. The gains are largest in openings and endgames.
 | Verify, margin 1.5% | 100 | +4 =45 -51 | -177 (-231 to -130) |
 
 Most of the cost is the style choice, not the search. At an even position 1.5% of win probability is about 16 cp, and Patricia punishes small concessions that a human would never notice. No time losses, illegal moves or crashes in any of these 380 games.
+
+**Margin and book, clean runs from a frozen snapshot** (100 games each, 10+0.1, vs StyleOff):
+
+| DaVinci setup | Score | Elo (95%) |
+|---|---|---|
+| Verify, margin 0.5%, book off | +3 =68 -29 | -92 (-130 to -57) |
+| Verify, margin 0.5%, book on | +6 =67 -27 | -74 (-113 to -37) |
+
+**Style test with the book** (verify mode, 2,000 held-out positions; Patricia 38.6%): margin 0% 41.2% (+2.6), 0.5% 41.6% (+3.0 ± 1.4), 1% 41.9% (+3.2), 1.5% 41.9% (+3.4). In the 154 positions where a book move passed its check, it matched my move 57.8% of the time (Patricia 33.1%). Openings went from 32.4% to 41.9%.
+
+**Decision:** DaVinci's default `StyleMargin` is now 5 (0.5%). Going from 0.5% to 1.5% doubles the strength cost (about -75 to -177 Elo) for 0.4 points of style. Status against section 10's targets: style +3.0 points (target +5), strength about -75 Elo in self-play (target -50). Next levers: train the style model on choices between near-equal engine moves rather than all legal moves, use more threads or time (the cost shrinks with depth), and expand the book.

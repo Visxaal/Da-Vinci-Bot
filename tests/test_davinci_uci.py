@@ -152,7 +152,7 @@ def test_uci_handshake(tmp_path):
                      "MoveOverhead"):
             assert f"option name {name} type" in options
         assert "option name Candidates type spin default 5 min 1 max 16" in options
-        assert "option name StyleMargin type spin default 15 min 0 max 1000" in options
+        assert "option name StyleMargin type spin default 5 min 0 max 1000" in options
         assert "option name StyleTemperature type spin default 0 min 0 max 300" in options
         assert "option name StyleOff type check default false" in options
         assert "option name SearchMode type combo default verify var verify var multipv" in options
@@ -216,6 +216,7 @@ def test_style_choice_overrides_engine(make, tmp_path):
     # 1.5% margin only a2a3 and a2a4 survive. These weights like "rank +2", so a2a4 wins.
     d = make()
     d.send("setoption name SearchMode value multipv")
+    d.send("setoption name StyleMargin value 15")
     d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f805=3.0)}")
     d.send("position startpos")
     d.send("go movetime 300")
@@ -227,6 +228,7 @@ def test_style_margin_limits_choice(make, tmp_path):
     # b1c3 (cp 70, about 2.7% worse than a2a3) is liked, but outside a 1.5% margin.
     d = make()
     d.send("setoption name SearchMode value multipv")
+    d.send("setoption name StyleMargin value 15")
     d.send(f"setoption name ModelPath value {weights_file(tmp_path / 'w.json', f466=5.0)}")  # N to c3: 384 + 1*64 + 18
     d.send("position startpos")
     d.send("go movetime 300")
