@@ -9,3 +9,4 @@ engines/patricia
 style/dataset.npz
 engines/src/
 lichess-bot/
+docs/engine-guide/build/

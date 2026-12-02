@@ -7,6 +7,8 @@
 
 A UCI chess engine that plays at near full strength but picks its moves the way I do. See `DESIGN.md` for the design and `docs/superpowers/plans/` for the step-by-step plans.
 
+**Building your own engine (phase 2):** `docs/engine-guide/DaVinci-Engine-Guide.pdf`, an 86-page offline guide, with a tested reference engine in `docs/engine-guide/reference/`.
+
 ## Setup
 
 Requires Python 3.11 or newer.
