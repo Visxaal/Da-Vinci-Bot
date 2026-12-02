@@ -123,6 +123,46 @@ A bot is online while its terminal runs. Stop it with `Ctrl-C`.
 
 **Engine options** (`uci_options`): Threads, Hash and DaVinci's own options, such as `StyleMargin`, `OwnBook` and `StyleTemperature`, can all be set here.
 
+## Against other bots
+
+lichess-bot tells DaVinci who it's playing (the `UCI_Opponent` option). Against another bot, DaVinci keeps its style but stops giving away strength that isn't part of it:
+
+| Setting | Against humans | Against bots |
+|---|---|---|
+| Style margin | 0.5% (`StyleMargin`) | **0%** (`BotStyleMargin`): your move only when its check scores at least as well as the engine's |
+| Book margin | 5% (`BookMargin`) | **2%** (`BotBookMargin`): your openings, minus lines a strong engine punishes |
+| Time per move | about 1/30 of the clock, capped at 15 s (2 s in the opening) | about **1/20** of the clock (`BotMovesLeft`), **no caps** |
+| Book move check | at most 0.5 s | the full budget |
+| Threads | `Threads` | `BotThreads` (all cores; there's at most one bot game at a time) |
+
+Little DaVinci keeps its wide human-style margins against bots too (`BotStyleMargin` and `BotBookMargin` default to 10% for it).
+
+## Endgame tablebases
+
+With the 3-, 4- and 5-piece Syzygy tables, the engine plays those endgames perfectly. Download them once (about 1 GB, resumable):
+
+```bash
+tools/get_syzygy.sh
+```
+
+They go in `engines/syzygy/` (gitignored), which the configs already point at (`SyzygyPath`). Without them, the bots simply play without tables.
+
+## Choosing the base engine
+
+DaVinci can run on top of Patricia (the default) or Stockfish. Build Stockfish once (it downloads its networks):
+
+```bash
+tools/build_stockfish.sh
+```
+
+Then add this under `uci_options` in the bot's config, and restart the bot:
+
+```yaml
+    BaseEnginePath: ./engines/stockfish
+```
+
+The style model, opening book and every setting above work the same on either. See `DESIGN.md` section 18 for measured strength and style on each.
+
 ## Profile and sharing
 
 `lichess/PROFILE.md` has ready-to-paste bios and links for both bots, plus direct challenge links and ideas for where to share them.

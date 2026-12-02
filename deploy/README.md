@@ -54,7 +54,7 @@ bash setup-server.sh
 
 **If the repo is private,** see "Private repo" below first.
 
-It takes a few minutes. It installs packages, clones the repo (`claude` branch) into `~/Da-Vinci-Bot`, sets up Python, builds Patricia for ARM (checking its bench fingerprint), installs lichess-bot, checks that DaVinci answers as an engine, validates the bot config, and installs the service. At the end it prints the next steps.
+It takes 10 to 20 minutes on the free server. It installs packages, clones the repo (`claude` branch) into `~/Da-Vinci-Bot`, and sets up Python. It builds Patricia for ARM with the NEON patch, then Stockfish (the optional stronger base engine), checking each one's bench fingerprint. It downloads the endgame tablebases (about 1 GB), installs lichess-bot, checks that DaVinci answers as an engine, validates the bot config, and installs the service. At the end it prints the next steps. `SKIP_STOCKFISH=1` or `SKIP_SYZYGY=1` in front of the command skips those parts.
 
 ## 6. Save the token and start the bot
 
