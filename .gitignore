@@ -10,3 +10,4 @@ style/dataset.npz
 engines/src/
 lichess-bot/
 docs/engine-guide/build/
+engines/syzygy/

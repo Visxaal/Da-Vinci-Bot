@@ -20,8 +20,10 @@ engine:
     offer_draw_pieces: 10
   uci_options:
     Threads: 2                     # two games at once share the Air's 4 performance cores
+    BotThreads: 4                  # against other bots (one bot game at a time), use all 4
     Hash: 256
     MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
+    SyzygyPath: ./engines/syzygy   # endgame tablebases (tools/get_syzygy.sh); harmless if missing
     MaxMoveTime: 15000             # think at most 15 s per move (the clock usually allows less)
     OpeningMoveTime: 2000          # at most 2 s per move in the opening...
     OpeningMoves: 10               # ...meaning my first 10 moves (book moves take about 0.5 s)
@@ -72,6 +74,6 @@ matchmaking:                       # challenge other bots after a few idle minut
     - 2
     - 3
   challenge_mode: "rated"
-  opponent_rating_difference: 300
+  opponent_rating_difference: 150  # nearer opponents: the rating settles faster
   rating_preference: "none"
   challenge_filter: coarse         # don't repeat challenges that a bot declined

@@ -20,14 +20,16 @@ engine:
     offer_draw_pieces: 10
   uci_options:
     Threads: 1                     # 2-core server: one thread per game, two games at once
+    BotThreads: 2                  # against other bots (one bot game at a time), use both cores
     Hash: 256
     MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
+    SyzygyPath: ./engines/syzygy   # endgame tablebases (tools/get_syzygy.sh); harmless if missing
     MaxMoveTime: 15000             # think at most 15 s per move (the clock usually allows less)
     OpeningMoveTime: 2000          # at most 2 s per move in the opening...
     OpeningMoves: 10               # ...meaning my first 10 moves (book moves take about 0.5 s)
   silence_stderr: false
 
-move_overhead: 1000                # network lag allowance, in ms
+move_overhead: 500                 # network lag allowance, in ms (a European server is close to Lichess)
 abort_time: 30
 fake_think_time: false
 
@@ -72,6 +74,6 @@ matchmaking:                       # challenge other bots after a few idle minut
     - 2
     - 3
   challenge_mode: "rated"
-  opponent_rating_difference: 300
+  opponent_rating_difference: 150  # nearer opponents: the rating settles faster
   rating_preference: "none"
   challenge_filter: coarse         # don't repeat challenges that a bot declined

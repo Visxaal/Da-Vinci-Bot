@@ -490,6 +490,14 @@ def test_syzygy_path_forwarded_when_set(make, fake_log):
     assert wait_for_log(fake_log, "setoption name SyzygyPath value /data/syzygy")
 
 
+def test_relative_syzygy_path_resolved_against_repo(make, fake_log):
+    d = make()
+    d.send("setoption name SyzygyPath value ./engines/syzygy")
+    d.send("isready")
+    d.expect("readyok")
+    assert wait_for_log(fake_log, f"setoption name SyzygyPath value {REPO / 'engines' / 'syzygy'}")
+
+
 def test_syzygy_path_not_sent_when_empty(make, fake_log):
     d = make()
     d.send("isready")

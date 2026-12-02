@@ -182,7 +182,7 @@ class DaVinci:
             for name in FORWARDED:
                 if name == "SyzygyPath" and not self.values[name]:
                     continue
-                base.set_option(name, self.threads() if name == "Threads" else self.values[name])
+                base.set_option(name, self.forwarded_value(name))
             base.set_option("Skill_Level", FULL_STRENGTH)
             base.set_option("Move_Overhead", BASE_MOVE_OVERHEAD_MS)
             base.isready()
@@ -321,8 +321,7 @@ class DaVinci:
             self.apply_threads()
         elif option.name in FORWARDED and self.base is not None and self.base.alive:
             try:
-                value = self.threads() if option.name == "Threads" else self.values[option.name]
-                self.base.set_option(option.name, value)
+                self.base.set_option(option.name, self.forwarded_value(option.name))
             except BaseEngineError as e:
                 self.note(f"error: {e}")
 
@@ -342,6 +341,15 @@ class DaVinci:
         """A setting's value for this game: its Bot* replacement against computers."""
         if self.vs_computer and name in BOT_OVERRIDES:
             return self.values[BOT_OVERRIDES[name]]
+        return self.values[name]
+
+    def forwarded_value(self, name: str):
+        """The value sent to the base engine: Threads depends on the opponent, and a relative
+        SyzygyPath is resolved against the repo (the base engine runs in lichess-bot's folder)."""
+        if name == "Threads":
+            return self.threads()
+        if name == "SyzygyPath":
+            return str(resolve_path(self.values[name]))
         return self.values[name]
 
     def threads(self) -> int:

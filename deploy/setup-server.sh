@@ -11,6 +11,7 @@
 #   REPO_DIR   where to put it       (default: ~/Da-Vinci-Bot)
 #   BOT        config name           (default: davinci-server -> lichess/config.davinci-server.yml)
 #   SKIP_APT=1, SKIP_SYSTEMD=1       skip installing packages / the service (for testing)
+#   SKIP_SYZYGY=1                    skip downloading the endgame tablebases (~1 GB)
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/Visxaal/Da-Vinci-Bot.git}"
@@ -51,6 +52,11 @@ step "Python environment for DaVinci (.venv)"
 
 step "Building Patricia (a few minutes on a small server)"
 tools/build_patricia.sh
+
+if [ "${SKIP_SYZYGY:-0}" != 1 ]; then
+  step "Downloading endgame tablebases (3-4-5 pieces, about 1 GB; skips files already there)"
+  tools/get_syzygy.sh
+fi
 
 step "Installing lichess-bot"
 if [ -d lichess-bot/.git ]; then
