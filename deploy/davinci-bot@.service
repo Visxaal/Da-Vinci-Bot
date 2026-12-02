@@ -1,0 +1,28 @@
+# systemd service for the Lichess bot. setup-server.sh fills in __USER__ and __REPO__
+# and installs it as /etc/systemd/system/davinci-bot@.service.
+#
+#   sudo systemctl enable --now davinci-bot@davinci-server   start now and at every boot
+#   sudo systemctl status davinci-bot@davinci-server         is it running?
+#   journalctl -u davinci-bot@davinci-server -f              live log
+#   sudo systemctl restart davinci-bot@davinci-server        after a git pull
+#
+# The part after @ picks the config: lichess/config.<name>.yml.
+
+[Unit]
+Description=DaVinci Lichess bot (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__REPO__
+ExecStart=__REPO__/lichess/run-bot.sh %i
+Restart=always
+RestartSec=30
+# lichess-bot stops cleanly on Ctrl-C, so send SIGINT instead of SIGTERM.
+KillSignal=SIGINT
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

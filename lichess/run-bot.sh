@@ -25,7 +25,7 @@ PY="$REPO/lichess-bot/venv/bin/python"
 }
 
 if [ -z "$LICHESS_BOT_TOKEN" ]; then
-  TOKEN_FILE="$HOME/.config/davinci-bot/$BOT.token"
+  TOKEN_FILE="$HOME/.config/davinci-bot/${BOT%-server}.token"   # davinci-server uses davinci.token
   [ -r "$TOKEN_FILE" ] || { echo "No token: set LICHESS_BOT_TOKEN or create $TOKEN_FILE" >&2; exit 1; }
   LICHESS_BOT_TOKEN="$(tr -d ' \n' < "$TOKEN_FILE")"
 fi

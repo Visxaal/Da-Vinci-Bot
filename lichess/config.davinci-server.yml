@@ -1,0 +1,77 @@
+# lichess-bot config for DaVinci on a 2-core server (Lichess account: VitruvianBot).
+# Same as config.davinci.yml except Threads (1 per game: two games share 2 cores).
+# Run with lichess/run-bot.sh davinci-server (the systemd service does this).
+# Anything left out here gets lichess-bot's default.
+token: "set-by-LICHESS_BOT_TOKEN"
+url: "https://lichess.org/"
+
+engine:
+  dir: "../"                       # the repo root, relative to lichess-bot/
+  name: "davinci"                  # the launcher script, which uses .venv/bin/python
+  protocol: "uci"
+  ponder: false                    # DaVinci doesn't ponder
+  polyglot:
+    enabled: false                 # DaVinci has its own opening book (style/book.json)
+  draw_or_resign:
+    resign_enabled: false
+    offer_draw_enabled: true       # accept/offer draws in dead-equal endgames
+    offer_draw_score: 0
+    offer_draw_moves: 10
+    offer_draw_pieces: 10
+  uci_options:
+    Threads: 1                     # 2-core server: one thread per game, two games at once
+    Hash: 256
+    MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
+    MaxMoveTime: 15000             # think at most 15 s per move (the clock usually allows less)
+    OpeningMoveTime: 2000          # at most 2 s per move in the opening...
+    OpeningMoves: 10               # ...meaning my first 10 moves (book moves take about 0.5 s)
+  silence_stderr: false
+
+move_overhead: 1000                # network lag allowance, in ms
+abort_time: 30
+fake_think_time: false
+
+challenge:
+  concurrency: 2                   # up to two games at once
+  games_reserved_for_humans: 1     # one slot always free for human challengers
+  preference: "human"              # humans first when several challenges are waiting
+  accept_bot: true
+  only_bot: false
+  max_increment: 20
+  min_increment: 0
+  max_base: 3600                   # up to 60-minute games
+  min_base: 60                     # from 1-minute bullet
+  variants:
+    - standard
+  time_controls:
+    - bullet
+    - blitz
+    - rapid
+    - classical
+  modes:
+    - casual
+    - rated
+
+greeting:
+  hello: "Hi! I'm {me}: an engine's strength, picking moves in my creator's style. Good luck!"
+  goodbye: "Good game!"
+  hello_spectators: "Hi! I'm {me}, a chess engine that plays in my creator's style."
+  goodbye_spectators: "Thanks for watching!"
+
+pgn_directory: "game_records"
+
+matchmaking:                       # challenge other bots after a few idle minutes
+  allow_matchmaking: true
+  allow_during_games: false
+  challenge_variant: "standard"
+  challenge_timeout: 5             # minutes idle before challenging
+  challenge_initial_time:          # seconds, chosen at random
+    - 180
+    - 300
+  challenge_increment:
+    - 2
+    - 3
+  challenge_mode: "rated"
+  opponent_rating_difference: 300
+  rating_preference: "none"
+  challenge_filter: coarse         # don't repeat challenges that a bot declined
