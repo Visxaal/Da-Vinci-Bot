@@ -158,6 +158,8 @@ def test_uci_handshake(tmp_path):
         assert "option name SearchMode type combo default verify var verify var multipv" in options
         assert "option name StyleChecks type spin default 2 min 0 max 8" in options
         assert "option name MaxMoveTime type spin default 0 min 0 max 600000" in options
+        assert "option name OpeningMoveTime type spin default 0 min 0 max 600000" in options
+        assert "option name OpeningMoves type spin default 10 min 0 max 100" in options
     finally:
         d.close()
 
@@ -306,6 +308,21 @@ def test_max_move_time_caps_thinking(make, fake_log):
     sent = log_lines(fake_log)
     assert "go movetime 210" in sent  # verify mode: 70% of 300
     assert sent.count("go movetime 45") == 2  # the two style checks share the other 90
+
+
+def test_opening_move_time_caps_only_the_opening(make, fake_log):
+    d = make()
+    d.send("setoption name OpeningMoveTime value 300")
+    d.send("setoption name OpeningMoves value 10")
+    d.send("position startpos")  # move 1: opening
+    d.send("go wtime 60000 btime 60000")
+    d.expect("bestmove", timeout=5)
+    assert "go movetime 210" in log_lines(fake_log)  # 70% of the 300 ms cap
+    # Move 11 is past the opening: the normal 1,900 ms budget, 70% of it for the main search.
+    d.send("position fen r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 11")
+    d.send("go wtime 60000 btime 60000")
+    d.expect("bestmove", timeout=8)
+    assert "go movetime 1330" in log_lines(fake_log)
 
 
 def test_book_move_rejected_when_too_costly(make, tmp_path):

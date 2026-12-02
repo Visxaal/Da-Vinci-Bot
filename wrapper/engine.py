@@ -86,6 +86,8 @@ OPTIONS = [
     Option("BookMargin", "spin", 50, 0, 1000),  # tenths of a percent a book move may lose
     Option("MoveOverhead", "spin", 100, 0, 5000),
     Option("MaxMoveTime", "spin", 0, 0, 600000),  # ms; caps thinking time per move (0 = no cap)
+    Option("OpeningMoveTime", "spin", 0, 0, 600000),  # ms; lower cap for the opening (0 = no cap)
+    Option("OpeningMoves", "spin", 10, 0, 100),  # how many of my first moves count as the opening
     Option("Hash", "spin", 32, 1, 131072),  # forwarded to the base engine
     Option("Threads", "spin", 1, 1, 1024),  # forwarded to the base engine
 ]
@@ -314,6 +316,9 @@ class DaVinci:
         budget_ms = search_time_ms(go, board.turn, self.values["MoveOverhead"])
         if budget_ms is not None and self.values["MaxMoveTime"] > 0:
             budget_ms = min(budget_ms, self.values["MaxMoveTime"])
+        if (budget_ms is not None and self.values["OpeningMoveTime"] > 0
+                and board.fullmove_number <= self.values["OpeningMoves"]):
+            budget_ms = min(budget_ms, self.values["OpeningMoveTime"])
         if budget_ms is not None:
             go_cmd = f"go movetime {budget_ms}"
         elif go.depth is not None:

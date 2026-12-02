@@ -22,7 +22,9 @@ engine:
     Threads: 1                     # it plays at human level; extra depth would only make it stronger
     Hash: 64
     MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
-    MaxMoveTime: 1500              # think at most 1.5 s per move (book moves take about 0.5 s)
+    MaxMoveTime: 15000             # think at most 15 s per move (the clock usually allows less)
+    OpeningMoveTime: 2000          # at most 2 s per move in the opening...
+    OpeningMoves: 10               # ...meaning my first 10 moves (book moves take about 0.5 s)
   silence_stderr: false
 
 move_overhead: 1000                # network lag allowance, in ms
