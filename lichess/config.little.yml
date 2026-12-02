@@ -1,0 +1,53 @@
+# lichess-bot config for Little DaVinci (Lichess account: SfumatoBot, or your pick).
+# Run with lichess/run-bot.sh little. The token comes from the LICHESS_BOT_TOKEN
+# environment variable (set by run-bot.sh), never from this file.
+# Anything left out here gets lichess-bot's default.
+token: "set-by-LICHESS_BOT_TOKEN"
+url: "https://lichess.org/"
+
+engine:
+  dir: "../"                       # the repo root, relative to lichess-bot/
+  name: "little-davinci"           # the launcher script, which uses .venv/bin/python
+  protocol: "uci"
+  ponder: false                    # DaVinci doesn't ponder
+  polyglot:
+    enabled: false                 # DaVinci has its own opening book (style/book.json)
+  draw_or_resign:
+    resign_enabled: false
+    offer_draw_enabled: true       # accept/offer draws in dead-equal endgames
+    offer_draw_score: 0
+    offer_draw_moves: 10
+    offer_draw_pieces: 10
+  uci_options:
+    Threads: 1                     # it plays at human level; extra depth would only make it stronger
+    Hash: 64
+    MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
+  silence_stderr: false
+
+move_overhead: 1000                # network lag allowance, in ms
+abort_time: 30
+fake_think_time: false
+
+challenge:
+  concurrency: 1
+  accept_bot: true
+  only_bot: false
+  max_increment: 20
+  min_increment: 0
+  max_base: 1800
+  min_base: 60
+  variants:
+    - standard
+  time_controls:                   # start with blitz and rapid (DESIGN.md section 8)
+    - blitz
+    - rapid
+  modes:
+    - casual                       # keep casual: it plays human-like moves on purpose
+
+greeting:
+  hello: "Hi! I'm {me}: I play like my creator, mistakes and all. Good luck!"
+  goodbye: "Good game!"
+  hello_spectators: "Hi! I'm {me}, a bot that imitates my creator's play, mistakes included."
+  goodbye_spectators: "Thanks for watching!"
+
+pgn_directory: "game_records"

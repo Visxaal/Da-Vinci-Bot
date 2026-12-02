@@ -8,3 +8,4 @@ data/games.jsonl
 engines/patricia
 style/dataset.npz
 engines/src/
+lichess-bot/

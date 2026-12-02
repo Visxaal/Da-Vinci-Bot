@@ -209,6 +209,8 @@ Known trade-off: MultiPV splits search effort, so Patricia searches less deeply 
 
 ## 8. Lichess bot
 
+**Set up in `lichess/`** (see `lichess/README.md`): `config.davinci.yml` (VitruvianBot) and `config.little.yml` (suggested SfumatoBot), and `run-bot.sh`, which reads the token from `~/.config/davinci-bot/<bot>.token` or `LICHESS_BOT_TOKEN`, runs lichess-bot under `caffeinate`, and passes `-u` through for the one-time upgrade. lichess-bot is cloned into the gitignored `lichess-bot/` folder. Both configs were checked with lichess-bot's own config loader, and both launchers with a timed move through python-chess.
+
 - Bot account name: `VitruvianBot`, after Leonardo's Vitruvian Man (`DaVinciBot` is taken). Fallbacks: `SfumatoBot` (Leonardo's soft-blending technique), `ChiaroscuroBot`. All three had no Lichess account on 2026-12-01. Lichess usernames allow letters, numbers, `_` and `-`, no spaces. The engine still identifies itself as `DaVinci` over UCI.
 - I create a new Lichess account for the bot myself. It must have no games played. Then I upgrade it to a bot account with a personal API token that has the `bot:play` scope. I do the token and upgrade steps myself and keep the token out of the repo.
 - Use `https://github.com/lichess-bot-devs/lichess-bot`. In `config.yml`, set the engine to `davinci.py` (or a small shell launcher), `protocol: uci`, and pass the options above under `uci_options`.
