@@ -157,6 +157,7 @@ def test_uci_handshake(tmp_path):
         assert "option name StyleOff type check default false" in options
         assert "option name SearchMode type combo default verify var verify var multipv" in options
         assert "option name StyleChecks type spin default 2 min 0 max 8" in options
+        assert "option name MaxMoveTime type spin default 0 min 0 max 600000" in options
     finally:
         d.close()
 
@@ -280,6 +281,31 @@ def test_book_move_played_when_within_margin(make, fake_log, tmp_path):
     assert d.expect("bestmove", timeout=5) == "bestmove e2e4"
     assert any("book e2e4 (5 of 7 games)" in line for line in d.seen)
     assert "position startpos moves e2e4" in log_lines(fake_log)  # the book move was checked
+
+
+def test_book_move_is_checked_quickly(make, fake_log, tmp_path):
+    # With a minute on the clock the budget would be 1,900 ms; a book move gets 500 ms at most:
+    # 350 ms for Patricia, 150 ms for the check.
+    d = make()
+    d.send("setoption name OwnBook value true")
+    d.send(f"setoption name BookPath value {book_file(tmp_path / 'book.json', {'e2e4': 5})}")
+    d.send("setoption name BookMargin value 1000")
+    d.send("position startpos")
+    d.send("go wtime 60000 btime 60000")
+    assert d.expect("bestmove", timeout=5) == "bestmove e2e4"
+    sent = log_lines(fake_log)
+    assert "go movetime 350" in sent and "go movetime 150" in sent
+
+
+def test_max_move_time_caps_thinking(make, fake_log):
+    d = make()
+    d.send("setoption name MaxMoveTime value 300")
+    d.send("position startpos")
+    d.send("go wtime 60000 btime 60000")  # uncapped budget: 1,900 ms
+    d.expect("bestmove", timeout=5)
+    sent = log_lines(fake_log)
+    assert "go movetime 210" in sent  # verify mode: 70% of 300
+    assert sent.count("go movetime 45") == 2  # the two style checks share the other 90
 
 
 def test_book_move_rejected_when_too_costly(make, tmp_path):

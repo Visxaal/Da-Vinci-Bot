@@ -22,6 +22,7 @@ engine:
     Threads: 4                     # the MacBook Air's performance cores
     Hash: 256
     MoveOverhead: 100              # DaVinci's own safety margin (Python + second process)
+    MaxMoveTime: 1500              # think at most 1.5 s per move (book moves take about 0.5 s)
   silence_stderr: false
 
 move_overhead: 1000                # network lag allowance, in ms

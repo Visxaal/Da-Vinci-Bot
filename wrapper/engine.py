@@ -35,6 +35,7 @@ FULL_STRENGTH = 21  # Patricia's Skill_Level; lower values switch it to "human" 
 # MoveOverhead already covers the delay, so keep Patricia's small.
 BASE_MOVE_OVERHEAD_MS = 10
 MAIN_SEARCH_SHARE = 0.7  # verify mode: share of the budget for Patricia's main search
+BOOK_MOVE_MS = 500  # a book move's check gets at most this long, so openings come out fast
 
 
 @dataclass
@@ -84,6 +85,7 @@ OPTIONS = [
     Option("BookPath", "string", "./style/book.json"),
     Option("BookMargin", "spin", 50, 0, 1000),  # tenths of a percent a book move may lose
     Option("MoveOverhead", "spin", 100, 0, 5000),
+    Option("MaxMoveTime", "spin", 0, 0, 600000),  # ms; caps thinking time per move (0 = no cap)
     Option("Hash", "spin", 32, 1, 131072),  # forwarded to the base engine
     Option("Threads", "spin", 1, 1, 1024),  # forwarded to the base engine
 ]
@@ -310,6 +312,8 @@ class DaVinci:
 
         go = parse_go(go_line)
         budget_ms = search_time_ms(go, board.turn, self.values["MoveOverhead"])
+        if budget_ms is not None and self.values["MaxMoveTime"] > 0:
+            budget_ms = min(budget_ms, self.values["MaxMoveTime"])
         if budget_ms is not None:
             go_cmd = f"go movetime {budget_ms}"
         elif go.depth is not None:
@@ -328,7 +332,8 @@ class DaVinci:
         try:
             base = self.ensure_base()
             if book_move is not None:
-                # Patricia searches as usual; the book move gets one check with the rest of the time.
+                # A short search, then one check of the book move: openings come out quickly.
+                budget_ms = min(budget_ms, BOOK_MOVE_MS)
                 main_ms = max(PANIC_SEARCH_MS, int(budget_ms * MAIN_SEARCH_SHARE))
                 base.set_multipv(self.values["Candidates"] if self.values["SearchMode"] == "multipv" else 1)
                 result = base.search(self.position_cmd, f"go movetime {main_ms}", main_ms)
