@@ -2,7 +2,7 @@
 
 On positions from my held-out test games, how often does each pick match the move I
 actually played?
-    patricia   Patricia's best move (MultiPV 1)
+    patricia   the base engine's best move (MultiPV 1; Patricia unless --engine says otherwise)
     davinci    DaVinci's style choice (one result per margin), in either search mode:
                multipv  among Patricia's top K lines from one search
                verify   Patricia's line 1 from a 70% search, plus the top `checks` style
@@ -205,8 +205,8 @@ def main(argv=None) -> int:
 
     patricia = [r["patricia"] == r["played"] for r in results]
     model = [r["model"] == r["played"] for r in results]
-    print(f"{'pick':<24}{'matches me':>11}{'vs Patricia':>22}{'avg survivors':>15}")
-    print(f"{'Patricia (MultiPV 1)':<24}{100 * rate(patricia):>10.1f}%")
+    print(f"{'pick':<24}{'matches me':>11}{'vs base engine':>22}{'avg survivors':>15}")
+    print(f"{'Base engine (MultiPV 1)':<24}{100 * rate(patricia):>10.1f}%")
     print(f"{'style model alone':<24}{100 * rate(model):>10.1f}%")
     summary = {"positions": len(results), "patricia": rate(patricia), "model": rate(model), "davinci": {}}
     for m in margins:
@@ -222,16 +222,16 @@ def main(argv=None) -> int:
         used = [r for r in in_book if r["book_ok"]]
         print(f"\nBook: {len(in_book)} positions in the book, {len(used)} book moves passed their check; "
               f"those match me {100 * rate([r['book'] == r['played'] for r in used]):.1f}% "
-              f"(Patricia {100 * rate([r['patricia'] == r['played'] for r in used]):.1f}% there)")
+              f"(base engine {100 * rate([r['patricia'] == r['played'] for r in used]):.1f}% there)")
 
-    print("\nBy phase (DaVinci at the default margin 1.5% where evaluated):")
-    m = 15 if 15 in margins else margins[0]
+    m = 5 if 5 in margins else margins[0]
+    print(f"\nBy phase (DaVinci at margin {m / 10:g}%):")
     for p, name in enumerate(PHASES):
         sub = [r for r in results if r["phase"] == p]
         if sub:
             pat = rate([r["patricia"] == r["played"] for r in sub])
             dav = rate([r["davinci"][m] == r["played"] for r in sub])
-            print(f"  {name:<11}{len(sub):>6} positions   Patricia {100 * pat:5.1f}%   DaVinci {100 * dav:5.1f}%")
+            print(f"  {name:<11}{len(sub):>6} positions   base engine {100 * pat:5.1f}%   DaVinci {100 * dav:5.1f}%")
 
     if args.out:
         Path(args.out).write_text(json.dumps({"summary": summary, "results": results}, indent=1))

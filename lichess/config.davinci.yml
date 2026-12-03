@@ -19,6 +19,7 @@ engine:
     offer_draw_moves: 10
     offer_draw_pieces: 10
   uci_options:
+    BaseEnginePath: ./engines/stockfish  # +252 Elo over Patricia under DaVinci, same style (DESIGN.md 18)
     Threads: 2                     # two games at once share the Air's 4 performance cores
     BotThreads: 4                  # against other bots (one bot game at a time), use all 4
     Hash: 256

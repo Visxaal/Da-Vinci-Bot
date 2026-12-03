@@ -364,3 +364,28 @@ Most of the cost is the style choice, not the search. At an even position 1.5% o
 **Style test with the book** (verify mode, 2,000 held-out positions; Patricia 38.6%): margin 0% 41.2% (+2.6), 0.5% 41.6% (+3.0 ± 1.4), 1% 41.9% (+3.2), 1.5% 41.9% (+3.4). In the 154 positions where a book move passed its check, it matched my move 57.8% of the time (Patricia 33.1%). Openings went from 32.4% to 41.9%.
 
 **Decision:** DaVinci's default `StyleMargin` is now 5 (0.5%). Going from 0.5% to 1.5% doubles the strength cost (about -75 to -177 Elo) for 0.4 points of style. Status against section 10's targets: style +3.0 points (target +5), strength about -75 Elo in self-play (target -50). Next levers: train the style model on choices between near-equal engine moves rather than all legal moves, use more threads or time (the cost shrinks with depth), and expand the book.
+
+## 18. Strength against bots (2026-12-03)
+
+PradoBot started on Lichess at a 3000 blitz rating (Lichess's starting value for this bot account), so matchmaking paired it with top engine bots: 3 wins, 2 draws, 5 losses, settling at 2463 (provisional). Four changes followed, each keeping the style:
+
+1. **Opponent-aware settings.** lichess-bot passes `UCI_Opponent`. Against computers DaVinci uses `BotStyleMargin` 0, `BotBookMargin` 2%, no `MaxMoveTime`/`OpeningMoveTime` caps, about 1/20 of the clock per move (`BotMovesLeft`), `BotThreads`, and the full budget for book checks. Little DaVinci keeps its 10% margins against everyone.
+2. **Syzygy tablebases** (3-4-5 pieces, `tools/get_syzygy.sh`), passed through as `SyzygyPath`.
+3. **NEON port of Patricia** (`tools/patches/patricia-neon.patch`, applied by `build_patricia.sh`). Cross-compiled for aarch64 and run under qemu, it gives the official bench fingerprint 3187856.
+4. **Stockfish 19 as the base engine** (`tools/build_stockfish.sh`, fingerprint 2497913, also checked on aarch64 under qemu). PradoBot's configs now use `BaseEnginePath: ./engines/stockfish`. Little DaVinci stays on Patricia.
+
+**Measurements** (x86 cloud machine with AVX2, where Patricia has its fast path; 10+0.1, 1 thread, frozen snapshot):
+
+| Match | Score | Elo (95%) |
+|---|---|---|
+| DaVinci on Patricia, bot margins (0% style, 2% book) vs plain Patricia | +9 =70 -21 | -42 (-79 to -5); human settings were -74 |
+| DaVinci on Stockfish vs DaVinci on Patricia, both with bot margins | +63 =36 -1 | **+252 (+201 to +315)** |
+
+**Style is unchanged by the switch** (style test, 2,000 held-out positions, 100 ms, verify mode, book margin 2%):
+
+| Base engine | Its own top move matches me | DaVinci at 0% margin | DaVinci at 0.5% |
+|---|---|---|---|
+| Patricia | 38.2% | 40.6% (+2.4 ± 1.2) | 40.9% (+2.6) |
+| Stockfish | 37.9% | 40.4% (+2.5 ± 1.3) | 40.6% (+2.6) |
+
+Book moves that passed their 2% check matched my real move 56 to 57% of the time on both. The trade-off is that Patricia was originally chosen for its aggression, and Stockfish is a more balanced player. The style layer, opening book and every setting are unchanged, and `BaseEnginePath` switches back in one line.

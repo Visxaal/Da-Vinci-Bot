@@ -24,6 +24,19 @@ PY="$REPO/lichess-bot/venv/bin/python"
   exit 1
 }
 
+# The base engine the config asks for must exist, or DaVinci would have nothing to search with.
+BASE_REL="$(sed -n 's/^[[:space:]]*BaseEnginePath:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$CONFIG" | head -1)"
+BASE_REL="${BASE_REL:-./engines/patricia}"
+case "$BASE_REL" in /*) BASE_ABS="$BASE_REL" ;; *) BASE_ABS="$REPO/${BASE_REL#./}" ;; esac
+if [ ! -x "$BASE_ABS" ]; then
+  echo "The base engine $BASE_REL isn't built yet. Build it first:" >&2
+  case "$BASE_REL" in
+    *stockfish*) echo "  tools/build_stockfish.sh" >&2 ;;
+    *patricia*)  echo "  tools/build_patricia.sh" >&2 ;;
+  esac
+  exit 1
+fi
+
 if [ -z "$LICHESS_BOT_TOKEN" ]; then
   TOKEN_FILE="$HOME/.config/davinci-bot/${BOT%-server}.token"   # davinci-server uses davinci.token
   [ -r "$TOKEN_FILE" ] || { echo "No token: set LICHESS_BOT_TOKEN or create $TOKEN_FILE" >&2; exit 1; }
